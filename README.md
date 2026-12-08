@@ -11,4 +11,5 @@ Official REVTeX 4.2 LaTeX sources, compiled camera-ready PDFs, vector figures, O
 ## Reproducibility & Correspondence
 - **Unified Open-Source Solver Suite + MCP:** https://github.com/Axyndra-Research/axyndra-opt
 - **Proof + Tools Hub:** https://axyndra-research.org/q-genesis/
+- **X (Twitter):** https://x.com/axyndraresearch (`@axyndraresearch`)
 - **Contact:** chris@axyndra-research.org
