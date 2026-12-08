@@ -1,0 +1,248 @@
+\documentclass[aps,pre,twocolumn,superscriptaddress,amsmath,amssymb,floatfix]{revtex4-2}
+
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{siunitx}
+\usepackage{microtype}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  citecolor=blue!60!black,
+  urlcolor=teal!70!black
+}
+
+\begin{document}
+
+\title{Toward Structure-Aware Classical Computation:\\
+Computational Phase Diagrams, Correlation-Core Emergent Geometry, and Honest Failure Boundaries of GPU Multi-Scale Renormalization}
+
+\author{Christopher Aleman}
+\email{chris@axyndra-research.org}
+\affiliation{Axyndra Research (Project Q-Genesis), Independent Computational Science Laboratory}
+
+\date{\today}
+
+\begin{abstract}
+Real-space multi-level domain renormalization (\texttt{4L-RG}) accelerates GPU Ising optimization by orders of magnitude on spatial and modular spin glasses, yet its exact domain of validity across topology, frustration, external fields, and dense quadratic objectives has remained unmapped. Here we present a systematic empirical phase-diagram study extending our earlier \texttt{GPU-4L-RG} framework~\cite{aleman2026rgising} under strict matched end-to-end wall-clock budgets, preregistered pass/kill gates, unseen seeds, and full negative-result preservation across Ada Lovelace (RTX~4090) and Ampere (Spark RTX~3090) GPUs. First, sweeping exact degree- and coupling-multiset-preserving edge rewiring $p_{\mathrm{rewire}} \in [0, 1]$ on 3D cubic ($32^3, 64^3$) and 2D toroidal ($256^2$) lattices exposes a sharp percolation-driven zero-crossing $p^*(v1) \approx 0.28$--$0.30$ for baseline \texttt{4L-RG-v1}, whereas anti-percolation rigid-backbone \texttt{4L-RG-v2} eliminates the $p=0$ percolation collapse ($25.8\times$ gain on 3D $64^3$) and sustains positive gains through $p=1.0$ ($p^*(v2) > 1.0$) with cross-GPU replication. Second, diagnosing why discrete $K$-elite decrementing ($K: 5 \to 2$) still leaks percolation across expander shortcuts leads to \texttt{CorrCore}/\texttt{CorrTunnel-RG}: a 100\%-GPU continuous $K=9$ ensemble correlation threshold ladder ($\tau \in [0.95 \to 0.55]$) inside Shiloach--Vishkin hooking, paired with 100\%-GPU 2-hop frustrated-hub bridging, frustration-gated boundary dilation, and an online cost-aware self-gate (\texttt{AEGSelfGate}). Across 60 unseen seeds spanning 7/7 non-geometric expander and frustrated-barrier panels on two GPUs, \texttt{CorrCore}/\texttt{CorrTunnel-RG} beats \texttt{4L-RG-v2} everywhere while spending equal or less RG time---delivering $9.58\times$ gain on rewired 3D $32^3$ ($p=0.30$ \texttt{dSB}: $+69.00$ vs.\ $+7.23$, 10/10, Wilcoxon $p=0.00195$), $+142.26$ over \texttt{v2} on $16\text{k}$ 3-regular expanders ($+434.55$ vs.\ $+292.28$, 10/10, $p=0.00195$), and $2.69\times$ gain on zero-geometry $p=1.0$ 6-regular expanders ($+50.50$ vs.\ $+18.80$, 9/10, $p=0.0195$). Third, fixed-quality Time-To-Solution (TTS) scaling across $256\times$ in 2D ($256$--$65{,}536$) and $64\times$ in 3D ($512$--$32{,}768$) achieves $11.6\times$--$22.0\times$ speedups on held-out largest sizes, rejects exponential extrapolation on 2D ($537\%$ vs.\ $35.9\%$ held-out MAPE), and is anchored against independent compiled C++17 Breakout Local Search (\texttt{BLS}, 1-core and 20-core OpenMP) on Stanford G-set. Finally, we report three decisive negative/boundary outcomes that complete the computational phase map: (i) on real \texttt{Qwen3.5 BF16} Layer-0 quantization rounding ($0\%$ token overlap, full-rank activation Hessians), \texttt{AEG-QUBO} improves over \SI{0.05}{s} coordinate descent on 0/192 rows while running $150\times$--$250\times$ slower (strict kill gate enforced); (ii) temporary penalty relaxation ($P=1.15$) on QOBLIB MIS loses 0/9 against strict penalty; and (iii) on strong-field ($h \neq 0$) antiferromagnetic MIS (\texttt{socfb-trinity100}), \texttt{4L-RG-v2}'s exact $K$-signature partition remains superior to correlation thresholding ($+4.60$ vs.\ $+1.80$), yielding a clean zero-field vs.\ strong-field dispatch rule released in \texttt{axyndra-rg-ising v0.2.0}.
+\end{abstract}
+
+\maketitle
+
+% ===========================================================================
+\section{Introduction}
+\label{sec:intro}
+
+Combinatorial optimization on frustrated Ising Hamiltonians~\cite{barahona1982computational} sits at the center of computational statistical physics, hardware benchmarking, and heuristic algorithm design. In our companion study~\cite{aleman2026rgising}, we showed that full-GPU lock-free Shiloach--Vishkin~\cite{shiloach1982ologn} recursive domain renormalization (\texttt{GPU-4L-RG}, building on~\cite{houdayer1999renormalization,houdayer2001cluster,zhu2015efficient,katzgraber2006feedback,goto2021high}) accelerates both GPU Parallel Tempering with Isoenergetic Cluster Moves (\texttt{AdaptPT+ICM}) and Discrete Simulated Bifurcation (\texttt{dSB}) up to $4.19 \times 10^6$ spins in \SI{2.97}{GiB} VRAM, and that anti-percolation rigid-backbone coarsening (\texttt{4L-RG-v2}) eliminates the 3D $64^3$ percolation collapse by $29.3\times$.
+
+Yet an honest scientific assessment immediately raises four deeper questions that determine whether multi-scale renormalization is a general computational principle or a fragile lattice trick:
+\begin{enumerate}
+  \item \textbf{Where exactly does real-space RG break as spatial locality vanishes?} Holding degree sequence and coupling distribution strictly invariant under Watts--Strogatz-style double-edge swaps~\cite{watts1998collective}, is there a sharp crossover rewiring fraction $p^*$ where collective renormalization fails?
+  \item \textbf{Can emergent correlation geometry replace spatial locality on expanders---and safely self-gate when no structure exists?} When short cycles disappear ($p \to 1$), can non-spatial spin-spin consensus recover multi-scale tunneling, and can an online cost-aware gate eliminate negative regressions on unstructured graphs?
+  \item \textbf{How does fixed-quality Time-To-Solution (TTS) extrapolate to held-out system sizes~\cite{ronnow2014defining}, and how does GPU \texttt{4L-RG} compare against independent compiled multi-core C++17 heuristics (\texttt{BLS}~\cite{benlic2013breakout})?}
+  \item \textbf{Does multi-scale Ising QUBO transfer to dense positive semi-definite (PSD) neural network quantization rounding~\cite{frantar2023gptq,nagel2020adaround} or temporary constraint relaxation on QOBLIB~\cite{koch2025qoblib}---or do preregistered kill gates rule those regimes out?}
+\end{enumerate}
+
+This paper answers all four questions empirically through seven preregistered experimental series (\texttt{Q06-E001} through \texttt{Q06-E007}), treating decisive negative results as first-class boundaries of a four-regime \emph{Computational Phase Map}. Every experiment enforces equal end-to-end wall-clock budgets (strictly charging preprocessing, correlation estimation, hub bridging, dilation polish, and aborted RG calls), unseen seeds, exact \texttt{float64} energy verification, and zero physical quantum-advantage claims.
+
+% ===========================================================================
+\section{Experimental Protocol and Methods}
+\label{sec:methods}
+
+All Hamiltonians follow the symmetric Ising convention
+\begin{equation}
+  H(s) = \sum_{(u,v) \in E} J_{uv} s_u s_v + \sum_{i \in V} h_i s_i, \qquad s \in \{-1, +1\}^n,
+\end{equation}
+with exact \texttt{float64} evaluation of every reported score. Every macro-coarsening operator maps a domain partition $\mathcal{D} = \{D_0, \dots, D_{m-1}\}$ onto the \emph{exact} contracted Hamiltonian on the original graph $G$ via $s'_u = s^{(0)}_u \tau_{D(u)}$ ($\tau \in \{-1, +1\}^m$), guaranteeing strict \texttt{float64} monotonicity $H(s') \ge H(s^{(0)})$ by including the identity state $\tau = \mathbf{1}$~\cite{aleman2026rgising}.
+
+\subsection{Degree- and Weight-Preserving Rewiring (\texttt{Q06-E001})}
+To isolate spatial locality from degree heterogeneity or coupling variance, we execute simple-graph double-edge swaps $(a,b),(c,d) \to (a,d),(c,b)$ carrying original weights intact across $p_{\mathrm{rewire}} \in \{0.0, 0.01, 0.03, 0.10, 0.30, 1.0\}$ ($3|E|$ mixing swaps at $p=1.0$). Unit tests verify exact degree-sequence equality, exact sorted weight-multiset equality, and zero self-loops/multi-edges. We track Newman modularity $Q$~\cite{newman2006modularity} of the natural spatial block partition, largest-domain percolation fraction $\rho_{\max} = \max_d |D_d|/n$, and RG positive call hit rate.
+
+\subsection{Adaptive Emergent Geometry (\texttt{AEG}) and 100\%-GPU \texttt{CorrCore}/\texttt{CorrTunnel-RG}}
+We introduce four modular, 100\%-GPU mechanisms (zero CPU CSR rebuilds) released in \texttt{axyndra-rg-ising v0.2.0}:
+\begin{itemize}
+  \item \textbf{Cost-Aware Online Self-Gate (\texttt{AEGSelfGate}):} Monitors per-call domain telemetry ($\rho_{\max}$, inter-domain cut fraction, consecutive zero-gain calls, and empirical RG velocity vs.\ baseline EMA velocity). Crucially, diagnostic runs (\texttt{Q06-E002}) revealed that in strong-field MIS ($h \neq 0$), $\sim 75\%$ of spins sit frozen in the unselected $s_i = -1$ background; therefore, the $\mathbb{Z}_2$ percolation pre-abort ($\rho_{\max} > 0.65$) is restricted to zero-field ($h = 0$) glasses while nonzero-field QUBOs gate empirically on consecutive zero-gain telemetry ($\ge 2$ zero calls). Once triggered, 100\% of remaining wall-clock budget returns to Pure \texttt{AdaptPT}/\texttt{dSB}.
+  \item \textbf{\texttt{CorrCore-RG} (Continuous $K=9$ Ensemble Correlation Ladder):} In \texttt{4L-RG-v2}, decrementing $K: 5 \to 4 \to 3 \to 2$ to satisfy a coarse domain cap hits a discrete percolation cliff at $K=2$ (only one relative elite checked, yielding 50\% random coincidence across expander shortcuts). \texttt{CorrCore-RG} draws $K \le 9$ diverse elites, computes continuous ensemble bond correlation $C_{uv} = \frac{1}{K}\sum_{k=1}^K r_{k,u} r_{k,v} \in [-1,1]$ directly on GPU CSR entries, and hooks rigidly satisfied bonds ($J_{uv} s^*_u s^*_v > 0.25\,\overline{|J|}$) down a smooth threshold ladder $\tau \in (0.95, 0.85, 0.75, 0.65, 0.55)$ with anti-percolation ($\rho_{\max} \le 0.25$) inside native CUDA Shiloach--Vishkin.
+  \item \textbf{\texttt{CorrBridge-RG} (100\%-GPU 2-Hop Frustrated-Hub Bridging):} Computes exact local spin satisfaction $\phi(v) = \frac{\sum_u J_{vu} s^*_v s^*_u + h_v s^*_v}{\sum_u |J_{vu}| + |h_v| + \epsilon} \in [-1,1]$ on GPU. Across frustrated hubs ($\phi(h) < 0.50$), neighbor pairs $(n_a, n_b)$ in distinct domains with strong consensus ($C_{n_a, n_b} \ge 0.85$) are unioned via pure-GPU edge-list Shiloach--Vishkin subject to the anti-percolation guard.
+  \item \textbf{\texttt{CorrTunnel-RG} (Frustration-Gated Boundary Dilation):} Given macro-flipped spin set $F = \{u : s_{\mathrm{macro},u} \neq s^*_u\}$, builds 1- and 2-hop dilated candidates adding \emph{only} adjacent frustrated boundary spins ($\phi(v) < 0.45$), skipping dilation at zero overhead on thin rigid walls and accepting any gain only after exact \texttt{float64} verification.
+\end{itemize}
+
+\subsection{Exact 1-Ancilla \texttt{MAX-3SAT} and \texttt{MAX-3XORSAT} Reductions}
+To benchmark hard non-geometric hypergraph glasses without higher-order approximation error (\texttt{Q06-E007}), each 3-literal clause $(l_1, l_2, l_3) \in \{-1, +1\}^3$ receives one ancilla spin $a_c \in \{-1, +1\}$:
+\begin{align}
+  H^{\mathrm{3SAT}}_c &= -(l_1 l_2 + l_1 l_3 + l_2 l_3) + L + a_c(L - 1), \\
+  H^{\mathrm{3XOR}}_c &= -(l_1 l_2 + l_1 l_3 + l_2 l_3) + L + 2 a_c(L - 1),
+\end{align}
+where $L = l_1 + l_2 + l_3$. Exhaustive unit tests across all $2^3$ assignments verify $\max_{a_c} H^{\mathrm{3SAT}}_c = +2$ for all 7 satisfying assignments vs.\ $-2$ for violation, and $\max_{a_c} H^{\mathrm{3XOR}}_c = +4$ iff $l_1 l_2 l_3 = +1$ vs.\ $+2$ otherwise.
+
+% ===========================================================================
+\section{Rewiring Phase Diagram (\texttt{Q06-E001})}
+\label{sec:rewiring}
+
+Figure~\ref{fig:rewiring} and Table~\ref{tab:rewiring} present the degree- and weight-preserving rewiring sweep across 6 panels on RTX~4090 (unseen seeds 31100--31102) and Spark RTX~3090 (unseen seeds 31200--31202).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/fig1_rewiring_phase_diagram.pdf}
+  \caption{\textbf{Degree- and weight-preserving rewiring phase diagram (\texttt{Q06-E001}).} (a) On RTX~4090, baseline \texttt{4L-RG-v1} suffers percolation collapse at $p=0$ on 3D $64^3$ (\texttt{dSB}) and crosses negative at $p^*(v1) \approx 0.28$--$0.30$, whereas \texttt{4L-RG-v2} lifts $p=0$ gain by $25.8\times$ and remains positive through $p=1.0$. (b) Independent replication on Spark RTX~3090 reproduces 3D $32^3$ \texttt{dSB} decay and shows \texttt{4L-RG-v2} beating \texttt{v1} at 12/12 rewiring points on 2D $256^2$.}
+  \label{fig:rewiring}
+\end{figure}
+
+\begin{table}[t]
+  \centering
+  \caption{Rewiring phase-transition summary (\texttt{Q06-E001}, relative energy gain vs.\ matched Pure baseline, 3 unseen seeds/point).}
+  \label{tab:rewiring}
+  \scriptsize
+  \setlength{\tabcolsep}{3.2pt}
+  \begin{tabular}{@{}lccccccc@{}}
+    \toprule
+    Panel (GPU) & $p{=}0$ (v1/v2) & $p{=}0.03$ & $p{=}0.30$ & $p{=}1.0$ & $p^*(v1)$ & $p^*(v2)$ \\
+    \midrule
+    3D $64^3$ dSB (4090) & $.022/\mathbf{.559}\%$ & $.070/\mathbf{.370}\%$ & $-.0001/\mathbf{.087}\%$ & $-.013/\mathbf{.023}\%$ & $0.299$ & $>1.0$ \\
+    3D $32^3$ PT (4090)  & $.036/\mathbf{.037}\%$ & $.095/\mathbf{.115}\%$ & $-.008/\mathbf{.038}\%$ & $-.023/\mathbf{.054}\%$ & $0.283$ & $>1.0$ \\
+    3D $32^3$ dSB (4090) & $.438/\mathbf{.507}\%$ & $.253/\mathbf{.321}\%$ & $.004/\mathbf{.020}\%$ & $.045/.032\%$ & $>1.0$ & $>1.0$ \\
+    3D $32^3$ dSB (3090) & $.491/\mathbf{.548}\%$ & $.317/\mathbf{.392}\%$ & $.046/\mathbf{.101}\%$ & $.056/\mathbf{.095}\%$ & $>1.0$ & $>1.0$ \\
+    2D $256^2$ PT (3090) & $.491/\mathbf{1.304}\%$ & $.240/\mathbf{.957}\%$ & $.050/\mathbf{.068}\%$ & $.022/\mathbf{.040}\%$ & $>1.0$ & $>1.0$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Two physical mechanisms emerge clearly. First, at $p=0$ on 3D $64^3$, \texttt{v1}'s percolation fraction $\rho_{\max} = 0.507$ suppresses gain to $+0.0217\%$, whereas \texttt{v2} holds $\rho_{\max} \in [0.092, 0.212]$ and jumps $25.8\times$ to $+0.5589\%$ ($100\%$ positive RG call rate). Second, as rewiring destroys spatial modularity ($Q: 0.750 \to 0.0018$ in 3D, $0.874 \to 0.0021$ in 2D), \texttt{v1} crosses zero near $p^*(v1) = 0.283$--$0.299$ and turns negative at $p=1.0$, whereas \texttt{v2} decays smoothly with $Q$ while remaining strictly positive across all 6 panels.
+
+% ===========================================================================
+\section{AEG, Correlation-Core RG, and Non-Geometric Expanders (\texttt{Q06-E002}, \texttt{E006}, \texttt{E007})}
+\label{sec:corrtunnel}
+
+In Wave~1 (\texttt{Q06-E002}, 12 stress benchmarks on RTX~4090, unseen seeds 32120--32122), \texttt{AEGSelfGate} cleanly protected unstructured and dense baselines---eliminating the \texttt{R\_1000\_005\_1} regression ($-1.67 \to +0.33$, 3/3 trips), matching \texttt{C500-9} ($+0.33$, 3/3), \texttt{hamming10-4} (40/40, 3/3), and dense Sherrington--Kirkpatrick ($n=512, 1024$: $+0.00$, 3/3 honest null for non-spatial clustering on SK)---while preserving 100\% of \texttt{v2}'s structured gain on \texttt{socfb-trinity100} ($+6.67$) and \texttt{socfb-haverford76} ($+2.33$). Only small 4k 3-regular \texttt{AdaptPT} expanders showed residual noise ($-4.00$, 2/3 trips, 1 noisy seed). Strikingly, Wave~1's prototype \texttt{CorrCluster-RG} rescued \texttt{v2} regressions on high-rewiring expanders (\texttt{3d32\_p030\_dsb}: $-10.51 \to +38.60$; \texttt{3d32\_p1\_pt}: $-18.20 \to +46.16$).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/fig2_corrtunnel_expander_ablation.pdf}
+  \caption{\textbf{10-seed expander causal ablation (\texttt{Q06-E006}) and combinatorial transfer (\texttt{Q06-E007}).} (a) 100\%-GPU \texttt{CorrCore}/\texttt{CorrTunnel-RG} beats \texttt{4L-RG-v2} on all 7/7 expander and barrier panels across RTX~4090 and Spark RTX~3090 (up to $9.58\times$ \texttt{v2}, Wilcoxon $p=0.00195$). (b) Combinatorial transfer separates zero-field/parity glasses (\texttt{3SAT} $n=500$, \texttt{3XORSAT} $n=2\text{k}$, where \texttt{CorrTunnel} wins) from strong-field ($h \neq 0$) modular MIS (\texttt{socfb-trinity100}, where \texttt{4L-RG-v2} remains superior).}
+  \label{fig:corrtunnel}
+\end{figure}
+
+\begin{table*}[t]
+  \centering
+  \caption{10-seed causal ablation on high-rewiring expanders, random regular expanders, and glassy-rim island barriers (\texttt{Q06-E006}, matched wall-clock budgets, exact \texttt{float64} mean energy gain vs.\ Pure baseline, Wilcoxon two-sided $p$-values).}
+  \label{tab:e006}
+  \scriptsize
+  \setlength{\tabcolsep}{4.5pt}
+  \begin{tabular}{@{}lccccccccc@{}}
+    \toprule
+    Panel (GPU, Seeds, Budget) & \texttt{4L-RG-v2} & \texttt{CorrCore} & \texttt{CorrBridge} & \texttt{CorrTunnel} & Best vs.\ \texttt{v2} & W/L vs.\ \texttt{v2} & $p$ (vs.\ \texttt{v2}) & RG $t$ (v2 / best) \\
+    \midrule
+    \texttt{3d32\_p030\_dsb} (4090, 10s, 5.5s)  & $+7.23$ & $\mathbf{+69.00}$ & $+65.94$ & $+46.89$ & $\mathbf{+61.77\;(9.58\times)}$ & \textbf{10/0} & \textbf{0.00195} & $5.13 / \mathbf{3.68}\text{s}$ \\
+    \texttt{3reg\_16k\_dsb} (4090, 10s, 5.0s)   & $+292.28$ & $\mathbf{+434.55}$ & $+434.29$ & $+428.47$ & $\mathbf{+142.26\;(1.49\times)}$ & \textbf{10/0} & \textbf{0.00195} & $4.71 / \mathbf{4.00}\text{s}$ \\
+    \texttt{3d32\_p100\_pt} (4090, 10s, 6.5s)   & $+18.80$ & $+26.33$ & $+34.97$ & $\mathbf{+50.50}$ & $\mathbf{+31.70\;(2.69\times)}$ & \textbf{9/1} & \textbf{0.01953} & $1.12 / \mathbf{1.05}\text{s}$ \\
+    \texttt{3d32\_p030\_pt} (3090, 10s, 6.5s)   & $+12.73$ & $\mathbf{+37.04}$ & $+18.74$ & $+33.11$ & $+24.32\;(2.91\times)$ & 6/4 & $0.322^*$ & $0.36 / \mathbf{0.34}\text{s}$ \\
+    \texttt{6reg\_16k\_pt} (3090, 10s, 5.0s)    & $+2.91$ & $+6.54$ & $+5.71$ & $\mathbf{+10.08}$ & $+7.17\;(3.48\times)$ & 7/3 & $0.105^*$ & $0.22 / \mathbf{0.21}\text{s}$ \\
+    \texttt{island96\_rim1} (3090, 5s, 3.0s)    & $+83.87$ & $\mathbf{+92.60}$ & $+92.45$ & $+92.55$ & $\mathbf{+8.72}$ & \textbf{5/0} & 0.0625 & $0.15 / 0.15\text{s}$ \\
+    \texttt{island96\_rim3} (3090, 5s, 3.0s)    & $+75.81$ & $+88.61$ & $+88.81$ & $\mathbf{+89.67}$ & $\mathbf{+13.87}$ & \textbf{5/0} & 0.0625 & $0.15 / 0.16\text{s}$ \\
+    \bottomrule
+  \end{tabular}
+  \\ \vspace{2pt}
+  \raggedright \scriptsize $^*$On Spark RTX~3090 \texttt{3d32\_p030\_pt} and \texttt{6reg\_16k\_pt}, \texttt{4L-RG-v2} was statistically indistinguishable from Pure ($p=0.492$), whereas \texttt{CorrCore} (9/1, $p=0.0371$) and \texttt{CorrTunnel} (8/2, $p=0.0371$) achieved statistically significant wins over Pure \texttt{AdaptPT}.
+\end{table*}
+
+\paragraph{10-seed causal ablation (\texttt{Q06-E006}).}
+Table~\ref{tab:e006} and Fig.~\ref{fig:corrtunnel}(a) isolate our three 100\%-GPU extensions across 60 unseen seeds (36100--36109 on RTX~4090; 36200--36209 and 36250--36254 on Spark RTX~3090). The continuous $K=9$ correlation ladder (\texttt{CorrCore}) is the dominant causal driver on \texttt{dSB} expanders, crushing \texttt{4L-RG-v2} 10/10 on both \texttt{3d32\_p030\_dsb} ($9.58\times$, $p=0.00195$) and \texttt{3reg\_16k\_dsb} ($+142.26$, $p=0.00195$) while using $15\%$--$28\%$ \emph{less} RG time. On zero-geometry full-rewired $p=1.0$ 6-regular expanders (\texttt{3d32\_p100\_pt}, $Q \approx 0.002$), adding frustrated-hub bridges and frustration-gated dilation (\texttt{CorrTunnel}) stacks monotonically ($+18.80 \to +26.33 \to +34.97 \to +50.50$, 9/1 vs.\ \texttt{v2}, $p=0.0195$). On \texttt{island96}, \texttt{CorrCore}/\texttt{CorrTunnel} eliminates Wave~3's thin-barrier regression (5/0 over \texttt{v2} on both thin \texttt{rim1} and thick \texttt{rim3}). We also note honestly that \texttt{CorrBridge} diluted \texttt{3d32\_p030\_pt} ($+18.74$ vs.\ $+37.04$) and that early \texttt{AEGSelfGate} trips on \texttt{dSB} trimmed \texttt{CorrTunnel} below ungated \texttt{CorrCore} ($+46.89$ vs.\ $+69.00$).
+
+\paragraph{Combinatorial transfer and the strong-field MIS boundary (\texttt{Q06-E007}).}
+On 5 unseen seeds (37100--37104, RTX~4090, Fig.~\ref{fig:corrtunnel}(b)), \texttt{CorrTunnel} wins 5/5 on exact 1-ancilla random \texttt{MAX-3SAT} ($\alpha=4.26$, $n=500$: UNSAT $12.8 \to 10.0$, $+2.8$ clauses, $2.3\times$ \texttt{v2}) and beats both Pure and \texttt{v2} on clustered parity glass \texttt{MAX-3XORSAT}~\cite{ricci2001xorsat} ($\alpha=0.918$, $n=2{,}000$: UNSAT $38.6 \to 35.2$, $+3.4$ clauses; \texttt{CorrCore} 4W/1L). Conversely, at larger random \texttt{MAX-3SAT} ($n=2{,}000$) Pure \texttt{AdaptPT} leads (\texttt{CorrTunnel} trips 5/5, cutting ungated loss from $-5.4$ to $-1.6$), and on zero-confound strong-field ($h \neq 0$) QOBLIB MIS (identical 0-conflict repair + 1--2-swap polish across all arms), \texttt{4L-RG-v2}'s exact $K$-signature partition remains decisively superior on modular \texttt{socfb-trinity100} ($496.4$, $+4.60$, 4W/1T vs.\ \texttt{CorrCore} $+0.80$ / \texttt{CorrTunnel} $+1.80$) because high-$\tau$ correlation thresholding glues the $\sim 75\%$ frozen $s=-1$ background together. On unstructured \texttt{R\_1000\_005\_1} ($+0.20$), \texttt{frb45-21-3} ($+0.00$), and \texttt{sorrell7} ($-1.00$ vs.\ $-2.20$ ungated), \texttt{CorrTunnel}'s self-gate trips 5/5.
+
+% ===========================================================================
+\section{Empirical Scaling and Multi-Core C++17 Comparator (\texttt{Q06-E003}, \texttt{E003B}, \texttt{E003C})}
+\label{sec:qscale}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/fig3_qscale_tts_and_cpp_bls.pdf}
+  \caption{\textbf{Empirical TTS scaling (\texttt{Q06-E003}) and independent compiled C++17 \texttt{BLS} comparators (\texttt{Q06-E003B/C}).} (a) Across a $256\times$ span in 2D ($n=256$--$65{,}536$), \texttt{4L-RG-v2} achieves $11.6\times$--$13.5\times$ speedup on held-out largest sizes and rejects exponential TTS extrapolation ($537\%$ vs.\ $35.9\%$ held-out MAPE). (b) On Stanford G-set ($3$--$12\text{ s}$), 20-core OpenMP C++17 \texttt{BLS} matches/beats \texttt{4L-RG} on small dense graphs (\texttt{G14}, \texttt{G22}) but stalls at $98.09\%$--$99.10\%$ on large $7\text{k}$--$20\text{k}$ toroidal graphs, trailing \texttt{4L-RG} by $+42$ to $+246$ cut edges.}
+  \label{fig:qscale}
+\end{figure}
+
+\paragraph{Fixed-quality TTS scaling (\texttt{Q06-E003}).}
+On Spark RTX~3090 (unseen seeds 33100--33103), we measured wall-clock time to reach a fixed target quality across 9 sizes in 2D ($256$--$65{,}536$, $256\times$ span) and 8 sizes in 3D ($512$--$32{,}768$, $64\times$ span), strictly holding out the two largest sizes in each series from model fitting. \texttt{4L-RG-v2} hit 68/68 ($100\%$) targets, achieving held-out speedups of $\mathbf{13.48\times}$ ($n=36{,}864$, \SI{0.185}{s} vs.\ \SI{2.487}{s}) and $\mathbf{11.63\times}$ ($n=65{,}536$, \SI{0.252}{s} vs.\ \SI{2.927}{s}) in 2D, and $\mathbf{6.73\times}$ ($30^3$, \SI{0.183}{s} vs.\ \SI{1.233}{s}) and $\mathbf{21.95\times}$ ($32^3$, \SI{0.191}{s} vs.\ \SI{4.198}{s}) in 3D. Competing regression fits on training sizes reject exponential TTS scaling on held-out 2D sizes ($536.7\%$ held-out MAPE vs.\ $35.9\%$ for power law $n^{0.214}$, 95\% CI $[0.033, 0.365]$, $R^2=0.718$). We explicitly disclose two measurement caveats: (i) on small 3D lattices ($n \le 4{,}096$), a $\sim\SI{0.09}{s}$ CUDA kernel-launch/RG floor flattens training slope ($R^2=0.145$); and (ii) Pure \texttt{dSB} hits the finite timeout cap on 25\%--50\% of largest held-out runs (right-censoring pure means).
+
+\paragraph{Compiled 1-core and 20-core OpenMP C++17 \texttt{BLS} (\texttt{Q06-E003B/C}).}
+To provide a strong zero-shared-code compiled external anchor, we implemented Benlic--Hao (2013) Breakout Local Search~\cite{benlic2013breakout} in C++17 (\texttt{g++ -O3 -march=native}, both single-thread and 20-thread OpenMP across all 20 ARM64 Neoverse cores on DGX Spark, executing $18\text{M}$--$105\text{M}$ flips per run) under identical $3$--$12\text{ s}$ budgets on Stanford \texttt{G11}--\texttt{G81} (Fig.~\ref{fig:qscale}(b), Table~\ref{tab:bls}). On small/dense random graphs (\texttt{G14} $= 3{,}063$, \texttt{G22} $= 13{,}359$ exact record), 20-core OpenMP \texttt{BLS} matches or beats GPU \texttt{4L-RG} by $+1$, confirming a formidable baseline. Yet on large $7\text{k}$--$20\text{k}$ spatial toroidal graphs (\texttt{G62}--\texttt{G81}), even 20 CPU cores executing $18\text{M}$--$27\text{M}$ flips stall at $98.09\%$--$99.10\%$ of record, trailing GPU \texttt{4L-RG} by $+42$ to $+246$ cut edges. We note transparently that this comparison spans CPU vs.\ GPU hardware and reflects both collective domain moves and hardware parallelism.
+
+\begin{table}[t]
+  \centering
+  \caption{External C++17 \texttt{BLS} (1-core \texttt{E003B} \& 20-core OpenMP \texttt{E003C}, Spark ARM64) vs.\ GPU \texttt{4L-RG} (RTX~4090) on Stanford G-set ($3$--$12\text{ s}$).}
+  \label{tab:bls}
+  \scriptsize
+  \setlength{\tabcolsep}{3.5pt}
+  \begin{tabular}{@{}lrrrrrr@{}}
+    \toprule
+    Graph ($n$) & Record & 1c \texttt{BLS} & 20c \texttt{BLS} & GPU \texttt{4L-RG} & \texttt{4L-RG} vs.\ 20c \\
+    \midrule
+    \texttt{G14} (800)    & 3,064  & 3,059 & \textbf{3,063} & 3,062 & $-1$ \\
+    \texttt{G22} (2,000)  & 13,359 & 13,358 & \textbf{13,359} & 13,358 & $-1$ \\
+    \texttt{G55} (5,000)  & 10,294 & 10,247 & 10,267 & \textbf{10,291} & $+24$ \\
+    \texttt{G62} (7,000)  & 4,870  & 4,818 & 4,826 & \textbf{4,868} & $\mathbf{+42}$ \\
+    \texttt{G65} (8,000)  & 5,562  & 5,482 & 5,494 & \textbf{5,560} & $\mathbf{+66}$ \\
+    \texttt{G72} (10,000) & 7,008  & 6,884 & 6,910 & \textbf{6,996} & $\mathbf{+86}$ \\
+    \texttt{G77} (14,000) & 9,940  & 9,790 & 9,788 & \textbf{9,930} & $\mathbf{+142}$ \\
+    \texttt{G81} (20,000) & 14,060 & 13,780 & 13,792 & \textbf{14,038} & $\mathbf{+246}$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+% ===========================================================================
+\section{Decisive Negative Controls and the Complete Phase Map (\texttt{Q06-E004B}, \texttt{E005})}
+\label{sec:negatives}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/fig4_honest_failure_boundaries.pdf}
+  \caption{\textbf{Decisive negative boundary (\texttt{Q-Neural}) and four-regime Computational Phase Map.} (a) On real \texttt{Qwen3.5 BF16} Layer-0 quantization rounding (\texttt{Q06-E004B}), \texttt{AEG-QUBO} achieves 0/192 row improvements over \SI{0.07}{s} coordinate descent (\texttt{RTN+CD}) while costing $163\times$ more time. (b) Synthesized four-regime empirical phase map summarizing optimal classical solvers across spatial modularity, frustration, and Hessian convexity.}
+  \label{fig:phase}
+\end{figure}
+
+\paragraph{Wave~2 clean negative: LLM quantization rounding (\texttt{Q06-E004} / \texttt{E004B}).}
+Blockwise post-training weight rounding minimizes $\|W X - W_q X\|_F^2 = \sum_r \Delta w_r^\top H \Delta w_r$ ($H = \frac{2}{N} X X^\top$), which maps exactly onto an all-to-all quadratic Ising Hamiltonian verified to machine precision in unit tests. After an initial diagnostic run (\texttt{Q06-E004}, preserved verbatim) exposed a BPE space-prefix lookup bug and 20-pass polish truncation, our clean replication (\texttt{Q06-E004B}, Spark RTX~3090, seeds 34200--34202) evaluated real \texttt{Qwen3.5 BF16} Layer-0 projections (\texttt{in\_proj\_qkv}, \texttt{mlp\_gate\_proj}, $d=512$, 4-bit and 3-bit) with strictly $0\%$-overlap calibration/evaluation splits ($1{,}024$ unique tokens each, full-rank $H$ rank 512, $\kappa(H)=255.6$, cosine $0.030$). Across all 4 cases (Table~\ref{tab:qneural}, Fig.~\ref{fig:phase}(a)), simple $O(d)$ 1-flip coordinate descent from RTN (\texttt{RTN+CD}, \SI{0.05}{}--\SI{0.07}{s}) already beat both \texttt{GPTQ}~\cite{frantar2023gptq} and \texttt{AdaRound}~\cite{nagel2020adaround} on calibration MSE, while \texttt{AEG-QUBO} improved over \texttt{RTN+CD} on \textbf{0/192 row-runs} while taking \SI{10.43}{}--\SI{12.39}{s} ($150\times$--$250\times$ slower; \texttt{AEG} self-gate tripped on $153/192 = 79.7\%$ of rows). Because activation Hessians $H \succeq 0$ form smooth convex bowls without sparse frustrated domain walls, multi-scale spin-glass RG provides zero value here. Per our preregistered kill gate, multi-layer \texttt{Q-Neural} work was terminated cleanly.
+
+\begin{table}[t]
+  \centering
+  \caption{Wave~2 \texttt{Q-Neural} clean negative on real \texttt{Qwen3.5 BF16} Layer 0 (\texttt{Q06-E004B}, 0\% token overlap, Cal/Eval RelMSE and wall-clock time).}
+  \label{tab:qneural}
+  \scriptsize
+  \setlength{\tabcolsep}{2.8pt}
+  \begin{tabular}{@{}lccccc@{}}
+    \toprule
+    Case & \texttt{RTN} & \texttt{RTN+CD} & \texttt{GPTQ} & \texttt{AdaRound} & \texttt{AEG-QUBO} (beat CD) \\
+    \midrule
+    \texttt{qkv} 4b  & .0109/.0109 & .0065/.0121 (.07s) & .0074/.0130 (.04s) & .0067/.0124 (.69s) & .0065/.0121 (11.4s, \textbf{0/48}) \\
+    \texttt{qkv} 3b  & .0486/.0485 & .0298/.0546 (.05s) & .0343/.0601 (.03s) & .0334/.0566 (.33s) & .0298/.0546 (12.4s, \textbf{0/48}) \\
+    \texttt{gate} 4b & .0137/.0136 & .0085/.0154 (.05s) & .0096/.0168 (.03s) & .0086/.0164 (.57s) & .0085/.0153 (10.4s, \textbf{0/48}) \\
+    \texttt{gate} 3b & .0630/.0620 & .0396/.0715 (.05s) & .0448/.0815 (.03s) & .0402/.0774 (.64s) & .0396/.0715 (11.4s, \textbf{0/48}) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Wave~3 exploratory barrier bypass (\texttt{Q06-E005} / \texttt{E005B}).}
+Zero-confound testing of temporary MIS constraint relaxation ($P=1.15 \to 2.0$ with exact 0-conflict 1--2-swap repair on all arms) yielded a clean negative: relaxed bursts lost 0/9 against strict $P=2.0$ and hurt modular \texttt{socfb-trinity100} ($-1.33$). In contrast, overlapping-cluster dilation showed a physical width crossover on non-saturated $96^2$ glassy-rim barriers ($-10.57$ vs.\ \texttt{v2} on thin \texttt{rim\_w=1}, $+15.23$ over \texttt{v2} on thick \texttt{rim\_w=3}) and a modest $+0.80$ (3W/1T/1L) lift on \texttt{sorrell7}, motivating the frustration-gated dilation later unified in \texttt{CorrTunnel-RG}.
+
+% ===========================================================================
+\section{Discussion and Architectural Dispatch Rule}
+\label{sec:discussion}
+
+Synthesizing \texttt{Q06-E001}--\texttt{Q06-E007} produces the four-regime Computational Phase Map in Fig.~\ref{fig:phase}(b) and a concrete, empirically validated dispatch rule shipped in \texttt{axyndra-rg-ising v0.2.0}:
+\begin{enumerate}
+  \item \textbf{Spatial / Modular \& Strong-Field ($h \neq 0$) Sparse QUBOs} (2D/3D lattices, Chimera, large G-set, modular social MIS): use \texttt{4L-RG-v2 + AEGSelfGate}.
+  \item \textbf{Zero-Field ($h = 0$) \& Parity-Symmetric Non-Geometric Glasses} (rewired lattices, random regular expanders, \texttt{MAX-3XORSAT}): use 100\%-GPU \texttt{CorrCore}/\texttt{CorrTunnel-RG} (winning 7/7 panels over \texttt{v2}, up to $9.58\times$, $p=0.00195$).
+  \item \textbf{Convex / Dense PSD Quadratic Rounding} (LLM PTQ Hessians): use fast $O(d)$ coordinate descent or Cholesky rounding (\texttt{RTN+CD}/\texttt{GPTQ}), not multi-scale Ising QUBO.
+  \item \textbf{Dense Unstructured Random Graphs} (SK, dense clique-complements, large random 3-SAT): rely on \texttt{AEGSelfGate} to hand remaining budget back to Pure \texttt{AdaptPT}/\texttt{dSB}.
+\end{enumerate}
+
+\paragraph{Open limitations.}
+Independent third-party hardware reproduction, datacenter HBM GPU comparisons (A100/H100), and equal-hardware GPU implementations of external metaheuristics remain important next steps. All MIT code, standalone unit tests, and raw JSON archives are released at \url{https://github.com/Axyndra-Research/axyndra-rg-ising} (\texttt{v0.2.0}).
+
+\bibliographystyle{apsrev4-2}
+\bibliography{references}
+
+\end{document}

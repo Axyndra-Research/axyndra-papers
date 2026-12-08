@@ -1,0 +1,421 @@
+\documentclass[aps,pre,twocolumn,superscriptaddress,amsmath,amssymb,floatfix]{revtex4-2}
+
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{siunitx}
+\usepackage{microtype}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  citecolor=blue!60!black,
+  urlcolor=teal!70!black
+}
+
+\begin{document}
+
+\title{Sparse Real-Space Domain Renormalization for GPU Ising Optimization:\\
+Shiloach--Vishkin Coarsening, Adaptive Parallel Tempering, and Million-Spin Scaling}
+
+\author{Christopher Aleman}
+\email{chris@axyndra-research.org}
+\affiliation{Axyndra Research (Project Q-Genesis), Independent Computational Science Laboratory}
+
+\date{\today}
+
+\begin{abstract}
+We present an empirical algorithmic and GPU-systems study of \emph{4-Level Recursive Real-Space Domain Renormalization} (\texttt{4L-RG}), an $O(n\Delta)$ sparse, engine-agnostic collective tunneling operator for classical Ising spin glasses and QUBO. Building on prior real-space renormalization and cluster-exact heuristics (Houdayer and Martin, 1999; Hartmann, 2000), our full-GPU native CUDA C++ implementation (\texttt{GPU-4L-RG}) executes lock-free Shiloach--Vishkin connected components over CSR adjacency and exact \texttt{float64} edge contraction directly in VRAM, accelerating coarsening by $25.5\times$--$166.0\times$ over CPU BFS at $n = 262{,}144$ (\SI{1.08}{ms} on RTX~3090) while preserving bijective partition equivalence and exact Hamiltonian monotonicity. Under strict matched wall-clock budgets across four NVIDIA GPUs, three architectures, and two OSes (Windows \texttt{x86\_64} Ada RTX~4090 / RTX~4060 Laptop; Linux \texttt{aarch64} Ampere RTX~3090 and Blackwell GB10), \texttt{GPU-4L-RG} sweeps 125/125 paired multi-seed comparisons over both thermodynamic-length Katzgraber (2006) adaptive native CUDA \texttt{PT+ICM} and native CUDA Discrete Simulated Bifurcation (\texttt{dSB}), scaling linearly to $n = 1{,}048{,}576$ spins in \SI{1.03}{GiB} VRAM ($+5{,}840.05 \pm 140.99$, $d = 41.42$) and $4{,}194{,}304$ spins in \SI{2.97}{GiB} ($+11{,}754.63$). Diagnosing why baseline \texttt{4L-RG-v1} dropped to $+0.021\%$ on NP-hard 3D $64^3$ revealed a site-percolation collapse ($p_c^{3\mathrm{D}} \approx 0.3116$) triggered by fixed Level-0 capping; resolving this in \texttt{4L-RG-v2} via anti-percolation dynamic capping, frustration-filtered rigid-backbone hooking, and arbitrary-degree nonzero-field CSR macro-\texttt{PT+ICM} lifts 3D $64^3$ gains by \textbf{29.3$\times$} to $+2{,}566.65 \pm 268.39$ ($+0.588\%$, 5/5 wins, 75/75 positive calls) and triples $16\text{k}$ 3-regular expander \texttt{dSB} gains ($3.31\times$, 5/5). On external benchmarks, \texttt{4L-RG} averages $99.906\%$ of Stanford G-set Max-Cut records (5/5 wins on $7\text{k}$--$20\text{k}$ graphs) and, under zero-confound QOBLIB Maximum Independent Set controls (\SI{6.0}{s}/run, 0-conflict verified), matches exact optima (\texttt{es60fst02}/\texttt{04}), matches the open best-known value on \texttt{socfb-haverford76} (282/282, 3/3), and reaches 498/499 ($99.8\%$) on \texttt{socfb-trinity100} (3/3). Extending the same resident-VRAM NVRTC CUDA architecture to companion QOBLIB combinatorial benchmarks yields \textbf{10 new independently verified official best-known values} on \texttt{08-network} (\texttt{network14}--\texttt{network23}, improving prior records by up to $-14{,}020$ / $-2.27\%$ via warp-native LP strong duality at $259\text{k}$--$1.36\text{M}$ digraphs/s kernel throughput and QAP vertex-swap parallel tempering), matches 9/9 tested open \texttt{07-independentset} BKVs in \SI{0.19}{}--\SI{4.67}{s} ($5.1\times$--$1{,}540\times$ faster than prior QOBLIB entries), and matches 7 open \texttt{02-labs} BKVs through \texttt{labs100} ($E = 578$). We publish explicit failure boundaries on dense SK glasses, random 3-SAT, unstructured random and dense MIS, small-$n$ \texttt{AdaptPT} expanders, and \texttt{network24}, with full MIT code at \url{https://github.com/Axyndra-Research/axyndra-rg-ising}.
+\end{abstract}
+
+\maketitle
+
+% ===========================================================================
+\section{Introduction and Prior Art}
+\label{sec:intro}
+
+Finding low-energy ground states of frustrated classical Ising spin glasses on non-planar lattices is NP-hard~\cite{barahona1982computational} and underpins broad problems in statistical physics, combinatorial optimization, and quantum-inspired hardware benchmarking. Modern GPU heuristic engines fall primarily into two high-throughput paradigms: (i) replica-exchange Monte Carlo combining Parallel Tempering~\cite{hukushima1996exchange} with Houdayer Isoenergetic Cluster Moves (\texttt{PT+ICM})~\cite{houdayer2001cluster,zhu2015efficient} and feedback-optimized temperature ladders~\cite{predescu2004incomplete,katzgraber2006feedback,bittner2008make}, and (ii) symplectic dynamical-systems heuristics such as Discrete Simulated Bifurcation (\texttt{dSB})~\cite{goto2021high}.
+
+Both paradigms achieve tens of billions of spin updates per second on consumer GPUs, yet both suffer from glassy slowing down once trajectories freeze into metastable valleys separated by macroscopic domain-wall rearrangements involving hundreds or thousands of strongly correlated spins. Real-space renormalization and recursive cluster optimization offer a classical physics remedy: by comparing multiple low-energy configurations to identify rigidly correlated domains and contracting them into exact effective macro-variables, an optimizer can tunnel collectively across multi-spin energy barriers in a single coarse-scale move.
+
+\paragraph{Explicit attribution of prior art.}
+Our operator builds directly on established computational-physics foundations and does not claim them as new: Houdayer and Martin's \emph{Renormalization for Discrete Optimization}~\cite{houdayer1999renormalization}, Hartmann's \emph{Cluster-Exact Approximation}~\cite{hartmann2001cluster}, Houdayer and Zhu--Ochoa--Katzgraber's \texttt{PT+ICM}~\cite{houdayer2001cluster,zhu2015efficient}, Predescu and Katzgraber--Trebst--Huse--Troyer's feedback-optimized temperature scheduling~\cite{predescu2004incomplete,katzgraber2006feedback}, Goto et al.'s \texttt{dSB}~\cite{goto2021high}, Perera et al.'s frustrated tile-planted hardness construction~\cite{perera2020computational}, and Shiloach--Vishkin parallel connectivity~\cite{shiloach1982ologn}.
+
+\paragraph{Scope and empirical contributions.}
+This paper is an \emph{empirical computational-physics and GPU systems contribution}. We do not provide a theoretical proof of asymptotic speedup or worst-case optimality. Rather, our specific engineering and empirical contributions are:
+\begin{enumerate}
+  \item \textbf{Full-GPU lock-free $O(n\Delta)$ recursive renormalization (\texttt{GPU-4L-RG}):} Moving connected sign-signature domain extraction (via lock-free Shiloach--Vishkin CSR CUDA kernels), frontier absorption, and exact \texttt{float64} edge contraction completely onto the GPU eliminates the host BFS bottleneck, speeding up coarsening by $25.5\times$--$166.0\times$ at $n = 262{,}144$ and enabling million-spin ($n = 1{,}048{,}576$) optimization in \SI{1.03}{GiB} allocated VRAM ($4{,}194{,}304$ spins in \SI{2.97}{GiB}).
+  \item \textbf{Engine-agnostic acceleration over a strong GPU-native adaptive \texttt{PT+ICM} baseline:} We diagnose a large-$n$ failure mode in naive swap-rate clipping for adaptive PT (preserved negative control \texttt{Q05-E021}) and implement thermodynamic-length Katzgraber (2006) adaptive \texttt{PT+ICM} on fused native CUDA C++ PTX kernels. Even after this adaptive GPU baseline beats static geometric GPU \texttt{PT+ICM} on 27/30 unseen instances, coupling \texttt{GPU-4L-RG} to that identical engine wins 30/30 on matched budgets and demonstrates favorable $>3\times$ budget amortization on NP-hard 3D spin glasses.
+  \item \textbf{Percolation-aware rigid-backbone coarsening (\texttt{4L-RG-v2}) and nonzero-field QOBLIB validation:} Diagnosing why \texttt{v1} dropped to $+0.021\%$ on 3D $64^3$ led to anti-percolation dynamic capping, frustration-filtered rigid-backbone hooking, and arbitrary-degree CSR+field native CUDA macro-\texttt{PT+ICM}, yielding a $29.3\times$ gain jump on 3D $64^3$ ($+0.588\%$, 100\% positive calls), a $3.31\times$ jump on $16\text{k}$ 3-regular expanders, and zero-confound QOBLIB Maximum Independent Set validation matching official open records on real-world social networks while explicitly publishing dense and unstructured failure boundaries.
+\end{enumerate}
+
+% ===========================================================================
+\section{Mathematical Formulation and Exact Monotonicity}
+\label{sec:math}
+
+Given an undirected weighted graph $G = (V, E, w)$ with $n = |V|$ spins and symmetric couplings $J_{uv} = J_{vu} = w_{uv}$ ($J_{uu} = 0$), we maximize the classical Ising Hamiltonian
+\begin{equation}
+  H(s) = \sum_{(u,v) \in E} J_{uv} s_u s_v + \sum_{i \in V} h_i s_i,
+  \qquad s \in \{-1, +1\}^n.
+\end{equation}
+For weighted Max-Cut with edge weights $w^{\mathrm{cut}}_{uv}$, setting $J_{uv} = -w^{\mathrm{cut}}_{uv}$ and $h = 0$ yields the exact linear equivalence
+\begin{equation}
+  \mathrm{Cut}(s) = \sum_{(u,v) \in E} w^{\mathrm{cut}}_{uv} \frac{1 - s_u s_v}{2}
+  = \frac{1}{2}\!\left(\sum_{(u,v)\in E} w^{\mathrm{cut}}_{uv} + H(s)\right).
+\end{equation}
+
+\subsection{Always-Connected $K$-Way Sign-Signature Partition}
+Let $S_{\mathrm{elite}} = [s^{(0)}, s^{(1)}, \dots, s^{(K-1)}] \in \{-1, +1\}^{K \times n}$ denote $K \in \{2,\dots,5\}$ mutually diverse low-energy configurations sorted by exact \texttt{float64} energy ($s^* = s^{(0)}$ best, pairwise normalized Hamming distance $\ge 2\%$--$3\%$ modulo global $\mathbb{Z}_2$ spin inversion).
+\begin{enumerate}
+  \item \textbf{Gauge alignment:} For $k = 1, \dots, K-1$, set $r_{k,i} = s^{(k)}_i s^*_i \in \{-1, +1\}$; if $\sum_{i=0}^{n-1} r_{k,i} < 0$, invert $r_k \leftarrow -r_k$.
+  \item \textbf{Signature bitmask:} Assign each spin $i \in V$ its $(K-1)$-bit relative agreement mask
+  \begin{equation}
+    \sigma_i = \sum_{k=1}^{K-1} \mathbf{1}[r_{k,i} < 0]\, 2^{k-1} \in \{0, \dots, 2^{K-1}-1\}.
+  \end{equation}
+  \item \textbf{Graph-connected extraction:} Partition $V$ into the connected components of the same-signature subgraph $G_{\mathrm{same}} = (V, \{(u,v) \in E : \sigma_u = \sigma_v\})$, producing $m$ spatially connected domains $d : V \to \{0, \dots, m-1\}$.
+  \item \textbf{Always-connected domain cap:} Never merge spatially disconnected components sharing a signature bitmask—an ablation (\texttt{Q05-E009}) showed that global signature bucketing destroys spatial locality at $n \ge 4{,}096$. Instead, if $m > m_{\mathrm{cap}}$, decrement $K \leftarrow K - 1$ down to $K = 2$. If $K = 2$ still yields $m > m_{\mathrm{cap}}$, retain the $m_{\mathrm{cap}}$ largest connected domains as anchors and absorb smaller components into adjacent anchors via multi-source CSR frontier waves on $G$.
+\end{enumerate}
+
+\subsection{Exact $O(|E|)$ Contraction and Monotonicity}
+Define the sparse gauge-indicator projection $P \in \{-1, 0, +1\}^{n \times m}$ by $P_{i, d(i)} = s^*_i$. Any macro-spin configuration $\tau \in \{-1, +1\}^m$ lifts to a bare spin state $s(\tau) = P\tau$, i.e., $s_i(\tau) = s^*_i \tau_{d(i)}$. Splitting $E$ into intra-domain ($d(u) = d(v)$) and inter-domain ($d(u) \neq d(v)$) edges yields the exact $O(|E|)$ renormalized macro-Hamiltonian without forming an $n \times n$ matrix:
+\begin{equation}
+  H(P\tau) = E_{\mathrm{intra}}
+  + \sum_{0 \le a < b < m} \tilde{J}_{ab} \tau_a \tau_b
+  + \sum_{a=0}^{m-1} \tilde{h}_a \tau_a,
+  \label{eq:renorm}
+\end{equation}
+with
+\begin{align}
+  E_{\mathrm{intra}} &= \sum_{\substack{(u,v)\in E \\ d(u)=d(v)}} J_{uv} s^*_u s^*_v, \quad
+  \tilde{h}_a = \sum_{i : d(i)=a} h_i s^*_i, \\
+  \tilde{J}_{ab} &= \sum_{\substack{(u,v)\in E \\ \{d(u), d(v)\}=\{a,b\}}} J_{uv} s^*_u s^*_v.
+\end{align}
+
+\paragraph{Proposition 1 (Exact Multi-Level Monotonicity).}
+For $\tau = \mathbf{1}_m$, $s(\mathbf{1}_m) = s^*$ identically, so $E_{\mathrm{intra}} + \tilde{H}(\mathbf{1}_m) = H(s^*)$. Explicitly retaining $\mathbf{1}_m$ in the macro-candidate set at every recursion depth $\ell \in \{0, 1, 2, 3\}$ and verifying lifted states in \texttt{float64} guarantees $H(s_{\mathrm{out}}) \ge H(s^*)$ unconditionally.
+
+\subsection{4-Level Recursive Renormalization (\texttt{4L-RG})}
+At depth $\ell \in \{0, 1, 2, 3\}$, set $m_{\mathrm{cap}} = 2048$ for $\ell < 3$ and $m_{\mathrm{cap}} = 384$ at the leaf depth $\ell = 3$. After contracting $G^{(\ell)} \to G^{(\ell+1)}$:
+(i) if $m \le 16$, evaluate all $2^m \le 65{,}536$ macro-states exhaustively on GPU;
+(ii) if $16 < m \le 384$ or $\ell = 3$, run batched sparse \texttt{dSB} ($B = 64$, $160$ steps, trajectory 0 anchored at $\tau = \mathbf{1}_m$) followed by sparse greedy 1-flip polish;
+(iii) if $m > 384$ and $\ell < 3$, run sparse \texttt{dSB} ($B = 96$, $240$ steps) + polish to harvest up to $K = 5$ diverse macro-elites and recurse to level $\ell + 1$.
+On unwinding, lift $\tau^*$ via $s_i = s^*_i \tau^*_{d(i)}$, apply 12 passes of $O(\Delta)$ sparse 1-flip boundary polish on $G^{(\ell)}$, and enforce exact \texttt{float64} acceptance.
+
+% ===========================================================================
+\section{Full-GPU Native CUDA Coarsening (\texttt{GPU-4L-RG})}
+\label{sec:gpu}
+
+In an earlier CPU-assisted implementation, extracting connected components via Python/NumPy CSR BFS and contracting edges on host became a severe bottleneck above $n = 65{,}536$ (taking \SI{442.6}{ms} per call at $n = 262{,}144$). \texttt{GPU-4L-RG} eliminates all $O(n)$ host-device transfers inside the optimization loop via four NVRTC-compiled CUDA C++ kernels launched directly on PyTorch's active stream:
+\begin{enumerate}
+  \item \texttt{cc\_init\_sig\_kernel}: One thread per vertex computes the $(K-1)$-bit signature $\sigma_u$ from gauge-aligned elites directly in VRAM and initializes \texttt{parent[u] = u}.
+  \item \texttt{cc\_hook\_csr\_kernel}: Lock-free Shiloach--Vishkin hooking~\cite{shiloach1982ologn} over CSR adjacency. For each neighbor $v \in N(u)$ with $\sigma_v = \sigma_u$, the thread resolves roots $r_u, r_v$ and executes \texttt{atomicMin(\&parent[max(r\_u,r\_v)], min(r\_u,r\_v))}. Strict downward root monotonicity guarantees deadlock- and cycle-free convergence to canonical minimum-ID roots—producing a connected-component partition \emph{bijectively identical} to serial CPU BFS.
+  \item \texttt{cc\_compress\_kernel}: Full pointer-jumping compression after each hook sweep; typically converges to fixed point (\texttt{changed == 0}) in 4--6 sweeps.
+  \item \texttt{absorb\_frontier\_csr\_kernel}: Double-buffered synchronous CSR wave propagation when $m > m_{\mathrm{cap}}$, assigning each non-anchor vertex the minimum-ID adjacent anchor label per wave until convergence.
+\end{enumerate}
+Edge contraction $P^\top J P$ executes entirely on GPU in \texttt{float64} via \texttt{torch.unique} + \texttt{scatter\_add\_} on undirected integer keys $\min(d_u,d_v)\cdot m + \max(d_u,d_v)$, and elite diversity filtering uses GPU dot products $|S_{\mathrm{prev}} s_{\mathrm{cand}}|/n$. Every solver state, elite pool entry, and exact \texttt{float64} Hamiltonian check remains resident on GPU.
+
+For the \texttt{4L-RG-v2} extension (Sec.~\ref{sec:v2_3d}) and arbitrary-degree nonzero-field QOBLIB problems (Sec.~\ref{sec:qoblib}), we add four companion NVRTC CUDA kernels: \texttt{cc\_hook\_rigid\_csr\_kernel} (restricting Shiloach--Vishkin hooking to satisfied strong edges $J_{uv} s^*_u s^*_v > \theta \overline{|J|}$) and arbitrary-degree CSR+field variants \texttt{pt\_color\_sweep\_csr\_h\_kernel}, \texttt{sparse\_dsb\_step\_csr\_h\_kernel}, and \texttt{sparse\_energy\_csr\_h\_kernel}, which remove the fixed neighbor-table degree cap ($\Delta \le 256$) and natively include exact linear fields $h_u$ for general QUBO reductions and heavy-tailed macro-graphs.
+
+% ===========================================================================
+\section{Thermodynamic-Length Adaptive Native CUDA \texttt{PT+ICM}}
+\label{sec:adaptive_pt}
+
+Evaluating \texttt{4L-RG} only against a static geometric temperature ladder invites the standard criticism that adaptive temperature scheduling alone could remove the replica-exchange bottleneck. We therefore upgraded our fused native CUDA C++ 128-replica (64-temperature, twin-chain) graph-colored \texttt{PT+ICM} kernel (running at $3.77 \times 10^{10}$ spin-updates/s on RTX~4090) with feedback-optimized adaptive $\beta$-scheduling~\cite{predescu2004incomplete,katzgraber2006feedback}.
+
+\paragraph{Preserved negative control (\texttt{Q05-E021}): failure of naive $-\log(\mathrm{clip}(p))$ at large $n$.}
+In an initial 30-instance 10-seed audit (\texttt{Q05-E021}, $n = 15{,}488$--$65{,}536$), spacing knots via $dL_i = \sqrt{-\log(\mathrm{clip}(p_{\mathrm{acc},i}, 10^{-3}, 0.985))}$ \emph{lost 0/30} to static geometric \texttt{PT+ICM}. At $n \ge 15{,}000$, energy fluctuations scale as $\sqrt{n}$, causing adjacent swap acceptance $p_{\mathrm{acc}}$ in the paramagnetic middle to drop below the $10^{-3}$ clip floor; clipping saturates $dL_i$ uniformly across the hot/middle ladder and evacuates replicas from the cold spin-glass phase.
+
+\paragraph{Exact thermodynamic-length metric.}
+Following Predescu et al.~\cite{predescu2004incomplete} and Katzgraber et al.~\cite{katzgraber2006feedback}, because $-\langle \ln p_{\mathrm{acc}}(i) \rangle \approx (\bar{E}_{i+1} - \bar{E}_i)\Delta\beta_i$, we compute the exact thermodynamic-length element directly from empirical replica mean energies (enforcing monotone non-decreasing $\bar{E}(\beta)$):
+\begin{equation}
+  dL^{\mathrm{thermo}}_i = \sqrt{\max\!\left(\bar{E}_{i+1} - \bar{E}_i,\; \epsilon\right)\,\Delta\beta_i},
+\end{equation}
+blended with Katzgraber--Trebst--Huse--Troyer labeled up/down walker-flow gradients $\sqrt{\max(f_i - f_{i+1}, 0)}$ whenever round-trip flow is populated, and inverted at uniform quantiles in $\log\beta$ space across 4 geometric burn-in epochs (first $25\%$ of the wall-clock budget) before freezing the ladder to preserve detailed balance. All three arms (\texttt{static\_pt\_icm}, \texttt{adaptive\_pt\_icm}, and \texttt{adaptive\_pt\_icm\_gpu\_4lrg}) execute the \emph{exact same} compiled GPU PTX kernels.
+
+% ===========================================================================
+\section{Experimental Protocol and Verification Discipline}
+\label{sec:protocol}
+
+All experiments followed preregistered protocols with strictly unseen random seeds never used during development or tuning:
+\begin{itemize}
+  \item \textbf{Hardware \& OS diversity:} Primary RTX~4090 (\texttt{AD102}, \texttt{sm\_89}, 128 SMs, \SI{24}{GiB}, Windows \texttt{x86\_64}) statistical audits (\texttt{Q05-E023}, \texttt{Q05-E024}) ran completely headless (\texttt{display\_active: Disabled}, \SI{0}{MiB} idle VRAM, $0\%$ background utilization). Cross-architecture audits ran on RTX~4060 Laptop (\texttt{AD107}, \texttt{sm\_89}, 24 SMs, \SI{8}{GiB}, Windows \texttt{x86\_64}, \texttt{Q05-E025}) and, directly from a clean clone of our public MIT repo on Ubuntu 24.04 Linux \texttt{aarch64} (CUDA 13.0 \texttt{libnvrtc.so.13}), on Ampere RTX~3090 (\texttt{GA102}, \texttt{sm\_86}, 82 SMs, \SI{24}{GiB}, $0\%$ idle) and Blackwell GB10 (\texttt{sm\_121}, 48 SMs, \SI{121}{GiB} unified memory, \texttt{Q05-E026}).
+  \item \textbf{Strict wall-clock \& arm rotation:} Every millisecond of RG coarsening, recursion, polish, and elite selection is charged inside the solver wall-clock budget. Arm execution order rotates cyclically per seed to eliminate thermal or boost-clock drift bias.
+  \item \textbf{Objective \& code integrity:} All reported energies are verified by exact $O(|E|)$ \texttt{float64} evaluation. Unit tests (\texttt{39/39} passing across CPU, CUDA \texttt{4L-RG-v2}, and QOBLIB record verifiers, plus 6/6 in the standalone MIT release) verify exact bijective GPU-vs-CPU component equivalence (both standard and rigid-backbone), exact \texttt{float64} contraction monotonicity, nonzero-field high-degree CSR kernel exactness ($\Delta > 256$), MIS-to-Ising reduction exactness, exact planted optimality, and zero-shared-code constraint verification of all exported QOBLIB \texttt{.sol} files matching \texttt{ZIB-AOPT/QOBLIB} checker contracts. Prior zero-shared-code Union-Find reimplementation (\texttt{Q05-E006}, \texttt{Q05-E013}) independently confirmed the core RG gains.
+  \item \textbf{Statistical reporting:} For every multi-seed family we report sample mean $\pm$ std (\texttt{ddof=1}), 95\% confidence interval, one-sided exact Wilcoxon signed-rank $p$-value, paired Cohen's $d = \bar{\Delta}/s_{\Delta}$, rank-biserial correlation $r_{\mathrm{rb}}$, and positive RG call fraction.
+\end{itemize}
+
+% ===========================================================================
+\section{Empirical Results}
+\label{sec:results}
+
+\subsection{GPU Coarsening Speedup and $O(n)$ Memory Scaling}
+Figure~\ref{fig:fig1}(a) compares per-call coarsening latency (connected-component extraction + exact \texttt{float64} contraction) between CPU CSR BFS and \texttt{GPU-4L-RG} across $n \in \{16{,}384,\, 65{,}536,\, 262{,}144\}$ on 2D tori across all three GPU generations. On every tested size and all four GPU SKUs, \texttt{GPU-4L-RG} produced the exact same domain count ($m_{\mathrm{gpu}} = m_{\mathrm{cpu}}$). At $n = 262{,}144$, coarsening latency dropped from \SI{442.6}{ms} to \SI{17.36}{ms} ($25.5\times$, \SI{3.79}{ms} / $103.7\times$ idle) on RTX~4090, from \SI{342.9}{ms} to \SI{2.64}{ms} ($129.7\times$) on RTX~4060 Laptop, from \SI{177.7}{ms} to \SI{1.31}{ms} ($135.9\times$) on Linux \texttt{aarch64} Blackwell GB10, and from \SI{179.2}{ms} to \SI{1.08}{ms} (\textbf{$166.0\times$}) on Linux \texttt{aarch64} Ampere RTX~3090 (sub-millisecond \SI{0.85}{}--\SI{0.88}{ms} at $n = 65{,}536$).
+
+Figure~\ref{fig:fig1}(b) shows exact PyTorch/CUDA \texttt{max\_memory\_allocated} scaling linearly as $O(n)$ from \SI{59.0}{MiB} ($n = 27{,}000$) and \SI{123.5}{MiB} ($n = 65{,}536$) to \SI{402.0}{MiB} ($512^2$), \SI{430.7}{MiB} ($64^3$), \SI{1052.1}{MiB} (\SI{1.03}{GiB}) at $n = 1{,}048{,}576$, and \SI{3039.1}{MiB} (\SI{2.97}{GiB}) at $n = 4{,}194{,}304$ spins.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig1_gpu_coarsening_and_vram.pdf}
+  \caption{(a) Per-call coarsening latency (connected components + exact \texttt{float64} contraction) for CPU CSR BFS vs.\ full-GPU lock-free Shiloach--Vishkin \texttt{GPU-4L-RG} across three NVIDIA generations (Ampere \texttt{sm\_86}, Ada \texttt{sm\_89}, Blackwell \texttt{sm\_121}), preserving exact $m_{\mathrm{gpu}} = m_{\mathrm{cpu}}$. (b) Linear $O(n)$ peak allocated VRAM scaling up to $n = 4{,}194{,}304$ spins in \SI{2.97}{GiB}.}
+  \label{fig:fig1}
+\end{figure}
+
+\subsection{10-Seed Audit vs.\ Katzgraber Adaptive Native CUDA \texttt{PT+ICM} and 3D Budget Amortization}
+First, our thermodynamic-length Katzgraber (2006) GPU baseline validated strongly against static geometric GPU \texttt{PT+ICM} on identical fused \texttt{sm\_89} CUDA kernels, reducing adjacent swap-rate standard deviation by $2.6\times$--$4.0\times$ and winning \textbf{27/30} unseen instances: 8/10 ($+26.64$) on Chimera $44^2$, 9/10 ($+135.08$) on 2D torus $256^2$, and 10/10 ($+63.25$) on NP-hard 3D cubic $30^3$.
+
+Table~\ref{tab:katzgraber} and Fig.~\ref{fig:fig2} report the paired 10-seed comparison of \texttt{AdaptPT + GPU-4L-RG} against this stronger Katzgraber adaptive GPU baseline. On Chimera $44^2$ (\texttt{Q05-E021b}) and headless 2D torus $256^2$ (\texttt{Q05-E023}), \texttt{GPU-4L-RG} swept 10/10 seeds ($p = 9.77 \times 10^{-4}$, $r_{\mathrm{rb}} = 1.00$, 30/30 positive RG calls each). On NP-hard 3D Edwards--Anderson $30^3$ ($n = 27{,}000$), testing two matched budgets exposes clear \textbf{budget amortization}: at \SI{5.5}{s} (where RG consumes \SI{0.44}{s} $= 8.0\%$ of runtime), \texttt{GPU-4L-RG} won 8/10 ($+19.58 \pm 31.16$, $d = 0.63$, $p = 0.0420$); extending the matched budget to \SI{15.0}{s} reduced RG time share to $4.7\%$ (\SI{0.71}{s}) while \textbf{more than tripling} the mean gain to $+64.62 \pm 48.04$ (10/10, $d = 1.35$, $r_{\mathrm{rb}} = 1.00$, $p = 9.77 \times 10^{-4}$, 39/40 positive RG calls).
+
+\begin{table*}[t]
+\centering
+\caption{10-seed paired statistical audit comparing \texttt{AdaptPT + GPU-4L-RG} against Thermodynamic-Length Katzgraber (2006) Adaptive Native CUDA \texttt{PT+ICM} (both running identical fused \texttt{sm\_89} GPU PTX kernels, all RG time charged). Seeds: \texttt{26100..26109} (Chimera, \texttt{Q05-E021b}) and \texttt{26200..26209} (headless RTX~4090, \texttt{Q05-E023}).}
+\label{tab:katzgraber}
+\footnotesize\setlength{\tabcolsep}{3pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+Family (Budget) & $n$ & Adapt vs.\ Stat. & $\Delta H \pm$ Std & 95\% CI & $d$ / $r_{\mathrm{rb}}$ & Wins ($p$) & RG / VRAM \\
+\midrule
+Chimera $44^2$ (\SI{4.5}{s}) & 15,488 & 8/10 ($+26.64$) & $+126.76 \pm 15.91$ & $[+116.9, +136.6]$ & 7.97 / 1.00 & 10/10 (0.00098) & 30/30 / --- \\
+2D Torus $256^2$ (\SI{5.5}{s}) & 65,536 & 9/10 ($+135.08$) & $+645.70 \pm 163.61$ & $[+544.3, +747.1]$ & 3.95 / 1.00 & 10/10 (0.00098) & \SI{0.75}{s} / \SI{123.5}{MiB} \\
+3D Cubic $30^3$ (\SI{5.5}{s}) & 27,000 & 10/10 ($+63.25$) & $+19.58 \pm 31.16$ & $[+0.3, +38.9]$ & 0.63 / 0.64 & 8/10 (0.04199) & \SI{0.44}{s} / \SI{59.0}{MiB} \\
+3D Cubic $30^3$ (\SI{15.0}{s}) & 27,000 & --- & $+64.62 \pm 48.04$ & $[+34.8, +94.4]$ & 1.35 / 1.00 & 10/10 (0.00098) & \SI{0.71}{s} / \SI{59.0}{MiB} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig2_katzgraber_pt_and_amortization.pdf}
+  \caption{(a) Paired effect size (Cohen's $d$) and 10-seed win counts for \texttt{AdaptPT + GPU-4L-RG} vs.\ Katzgraber (2006) adaptive native CUDA \texttt{PT+ICM}. (b) Per-seed paired energy gains on NP-hard 3D $30^3$ ($n = 27{,}000$) illustrating budget amortization from \SI{5.5}{s} ($8.0\%$ RG overhead, $+19.58$, 8/10) to \SI{15.0}{s} ($4.7\%$ RG overhead, $+64.62$, 10/10).}
+  \label{fig:fig2}
+\end{figure}
+
+\subsection{Ultra-Scale 10-Seed Audit ($262\text{k} \to 1{,}048{,}576$ Spins) and Honest 3D $64^3$ Effect-Size Disclosure}
+Table~\ref{tab:million} and Fig.~\ref{fig:fig3}(a) summarize \texttt{Q05-E024} on the dedicated headless RTX~4090 (10 strictly unseen seeds \texttt{27100..27109}, Pure Native CUDA \texttt{dSB} vs.\ \texttt{dSB + GPU-4L-RG}). Across all 30 ultra-scale instances, \texttt{GPU-4L-RG} won 30/30 ($p = 9.77 \times 10^{-4}$ per family). At $n = 1{,}048{,}576$ spins (\texttt{torus\_1024x1024}, \SI{16}{s}), \texttt{dSB+GPU-4L-RG} delivered $+5{,}840.05 \pm 140.99$ ($+0.434\%$, Cohen's $d = 41.42$, 218/218 positive RG calls) in \SI{1052.1}{MiB} (\SI{1.03}{GiB}) allocated VRAM.
+
+\paragraph{Honest qualification on baseline \texttt{4L-RG-v1} at 3D $64^3$.}
+Although baseline \texttt{dSB+GPU-4L-RG-v1} won 10/10 seeds on NP-hard 3D cubic $64^3$ ($n = 262{,}144$, $+93.13 \pm 44.70$, $d = 2.08$, $p = 9.77 \times 10^{-4}$), the \emph{relative} energy improvement was only $+0.021\%$ and only $181/350$ ($51.7\%$) of RG calls yielded strict gains—nearly a coin flip per call compared to $100\%$ on $1024^2$. Rather than glossing over this weak effect size, we diagnosed its exact percolation root cause and resolved it in \texttt{4L-RG-v2} (Sec.~\ref{sec:v2_3d}).
+
+\begin{table*}[t]
+\centering
+\caption{Dedicated headless RTX~4090 10-seed ultra-scale audit (\texttt{Q05-E024}, seeds \texttt{27100..27109}): Pure Native CUDA \texttt{dSB} vs.\ \texttt{dSB + GPU-4L-RG}. Note the explicit contrast between substantial relative gains on 2D ($+0.434\%$--$+0.525\%$) and the small practical relative gain ($+0.021\%$, $51.7\%$ positive RG calls) on 3D $64^3$.}
+\label{tab:million}
+\footnotesize\setlength{\tabcolsep}{3pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+Family (Budget) & $n$ ($|E|$) & $\Delta H \pm$ Std & Rel.\ Gain & $d$ / $r_{\mathrm{rb}}$ & Wins ($p$) & Pos.\ RG & VRAM \\
+\midrule
+2D $512^2$ (\SI{10}{s}) & 262k (524k) & $+1{,}763.96 \pm 294.83$ & $+0.525\%$ & 5.98 / 1.00 & 10/10 (0.00098) & 132/266 (49.6\%) & \SI{402.0}{MiB} \\
+3D $64^3$ (\SI{12}{s}) & 262k (786k) & $+93.13 \pm 44.70$ & $+0.021\%$ & 2.08 / 1.00 & 10/10 (0.00098) & 181/350 (51.7\%) & \SI{430.7}{MiB} \\
+2D $1024^2$ (\SI{16}{s}) & 1.05M (2.10M) & $+5{,}840.05 \pm 140.99$ & $+0.434\%$ & 41.42 / 1.00 & 10/10 (0.00098) & 218/218 (100\%) & \SI{1052.1}{MiB} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig3_million_spin_cross_gpu.pdf}
+  \caption{(a) 10-seed relative gains on dedicated headless RTX~4090 (\texttt{Q05-E024}), contrasting large 2D gains ($+0.434\%$--$+0.525\%$) with the small practical relative gain of baseline \texttt{4L-RG-v1} on 3D $64^3$ ($+0.021\%$, resolved in Sec.~\ref{sec:v2_3d}). (b) 4-GPU / 3-architecture cross-OS generality (\texttt{Q05-E023}--\texttt{Q05-E026}, 125/125 wins) across Ada RTX~4090 and RTX~4060 Laptop (Windows \texttt{x86\_64}), Ampere RTX~3090 (Linux \texttt{aarch64}), and Blackwell GB10 (Linux \texttt{aarch64}) up to $n = 1{,}048{,}576$ spins.}
+  \label{fig:fig3}
+\end{figure}
+
+\subsection{Cross-Architecture \& Cross-OS Verification (4 GPUs, 3 Generations, and 4.19M-Spin Scaling)}
+To rule out GPU-architecture or operating-system artifacts, we executed our unmodified public MIT release (\texttt{Q05-E025} on Windows \texttt{x86\_64} RTX~4060 Laptop \texttt{sm\_89}, seeds \texttt{28100..28104}; \texttt{Q05-E026} on Ubuntu 24.04 Linux \texttt{aarch64} Ampere RTX~3090 \texttt{sm\_86}, seeds \texttt{29100..29104}, and Blackwell GB10 \texttt{sm\_121}, seeds \texttt{29200..29204}) at matched wall-clock budgets. Table~\ref{tab:crossgpu} and Fig.~\ref{fig:fig3}(b) show 100\% replication across all three non-4090 GPUs (\textbf{65/65} new paired multi-seed wins, bringing the 4-GPU total to \textbf{125/125}). Notably, on Linux \texttt{aarch64} Ampere RTX~3090, Katzgraber adaptive \texttt{PT+ICM} beat static PT 10/10, yet \texttt{AdaptPT+GPU-4L-RG} still swept 5/5 on Chimera $44^2$, 5/5 on 2D $256^2$ ($+724.64$, $d = 12.19$), and 5/5 on NP-hard 3D $30^3$ at \SI{15.0}{s} ($+66.21 \pm 39.54$, $d = 1.68$, 20/20 positive calls)---virtually identical to the headless RTX~4090 ($+64.62$, 10/10). On Blackwell GB10 (\texttt{sm\_121}), $n = 1{,}048{,}576$ achieved $+5{,}746.63 \pm 92.33$ ($d = 62.24$, 35/35 positive calls). On the smaller 24-SM RTX~4060 and 48-SM GB10 under short \SI{5.5}{s} \texttt{PT+ICM} budgets on $256^2$, fewer sweeps elapsed before adaptation so static PT outperformed adaptive PT (0/5), yet \texttt{AdaptPT+GPU-4L-RG} still beat adaptive PT 5/5 on both GPUs and beat static PT 4/5 (4060) and 5/5 (GB10).
+
+\paragraph{4.19-million-spin scaling probe (\texttt{torus\_2048x2048}).}
+On the idle \SI{24}{GiB} Ampere RTX~3090 (unseen seed \texttt{29199}, $n = 4{,}194{,}304$ spins, $|E| = 8{,}388{,}608$ edges, \texttt{batch=16}, \SI{30}{s}/arm), pure native CUDA \texttt{dSB} reached $5{,}376{,}141.68$ (\SI{2959.1}{MiB} VRAM), while \texttt{dSB+GPU-4L-RG} reached $5{,}387{,}896.31$---a gain of \textbf{$+11{,}754.63$ ($+0.219\%$)} with 7/7 positive RG calls consuming only \SI{0.325}{s} total RG time ($1.0\%$ of wall-clock, \SI{46}{ms}/call) in \SI{3039.1}{MiB} (\SI{2.97}{GiB}) allocated VRAM.
+
+\begin{table*}[t]
+\centering
+\caption{Cross-architecture and cross-OS verification (\texttt{Q05-E025}, \texttt{Q05-E026}, 5 fresh unseen seeds per cell; all Wilcoxon $p = 0.03125$) across Ada Lovelace RTX~4060 Laptop (Windows \texttt{x86\_64}), Ampere RTX~3090 (Linux \texttt{aarch64}), and Blackwell GB10 (Linux \texttt{aarch64}).}
+\label{tab:crossgpu}
+\footnotesize\setlength{\tabcolsep}{3pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Family (Control) & $n$ & RTX~4060 (\texttt{sm\_89}) & RTX~3090 (\texttt{sm\_86}) & GB10 (\texttt{sm\_121}) & VRAM \\
+\midrule
+Chimera $44^2$ (\texttt{PT}, \SI{4.5}{s}) & 15,488 & $+130.52 \pm 18.95$ (5/5) & $+116.73 \pm 16.92$ (5/5) & $+108.35 \pm 18.91$ (5/5) & \SI{42.8}{}--\SI{43.5}{MiB} \\
+3D $30^3$ (\texttt{PT}, \SI{15.0}{s}) & 27,000 & --- & $+66.21 \pm 39.54$ (5/5) & --- & \SI{65.5}{MiB} \\
+2D $256^2$ (\texttt{PT}, \SI{5.5}{s}) & 65,536 & $+457.28 \pm 210.34$ (5/5) & $+724.64 \pm 59.44$ (5/5) & $+472.99 \pm 255.41$ (5/5) & \SI{126.6}{}--\SI{130.6}{MiB} \\
+2D $512^2$ (\texttt{dSB}, \SI{10.0}{s}) & 262,144 & $+1{,}705.81 \pm 407.65$ (5/5) & $+1{,}930.55 \pm 133.12$ (5/5) & $+1{,}781.70 \pm 367.45$ (5/5) & \SI{405.7}{}--\SI{406.4}{MiB} \\
+2D $1024^2$ (\texttt{dSB}, \SI{16.0}{s}) & 1,048,576 & $+4{,}955.48 \pm 1{,}390.30$ (5/5) & $+5{,}759.24 \pm 215.00$ (5/5) & $+5{,}746.63 \pm 92.33$ (5/5) & \SI{1027}{}--\SI{1059}{MiB} \\
+2D $2048^2$ (\texttt{dSB}, \SI{30}{s}, 1s) & 4,194,304 & --- & $+11{,}754.63$ ($+0.219\%$, 7/7) & --- & \SI{3039.1}{MiB} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+\subsection{Public Stanford G-set Max-Cut, Time-to-Target Speedups, and Exact Solvers}
+To anchor against public external literature~\cite{ye2003gset,benlic2013breakout,dunning2018what}, Fig.~\ref{fig:fig4} and Table~\ref{tab:gset} summarize \texttt{Q05-E020} across 12 official Stanford G-set graphs (\texttt{G11}--\texttt{G81}, $n = 800$--$20{,}000$) at matched \SI{3}{}--\SI{12}{s} budgets. While pure native CUDA \texttt{PT+ICM} degrades from $100.00\%$ to $99.59\%$ of published records as $n$ grows to $20{,}000$, \texttt{4L-RG} averages $99.906\%$ (\texttt{PT+4L-RG}) and $99.902\%$ (\texttt{dSB+4L-RG}), beating pure native CUDA \texttt{PT+ICM} on \textbf{5/5} large $7\text{k}$--$20\text{k}$ graphs (\texttt{G62}: $4{,}868/4{,}870$; \texttt{G65}: $5{,}560/5{,}562$; \texttt{G72}: $6{,}996$; \texttt{G77}: $9{,}930$, exceeding classic $9{,}926$; \texttt{G81}: $14{,}038$, exceeding classic $14{,}030$ in \SI{12}{s}).
+
+In matched time-to-target (TTT) benchmarks on identical fused \texttt{sm\_89} CUDA kernels (\texttt{Q05-E017}), \texttt{PT+4L-RG} achieved $3.66\times$ TTT speedup on NP-hard 3D $30^3$ (\SI{10.2}{s} vs.\ \SI{37.1}{s}), $8.77\times$ on Chimera $44^2$ (\SI{6.0}{s} vs.\ \SI{52.7}{s}), and $>9.80\times$ on 2D $256^2$ (\SI{10.2}{s} vs.\ failure at \SI{100.1}{s}). Against open-source exact solvers (\texttt{Q05-E019}) on 5 non-planar 3D certified edge-disjoint tile-planted instances ($n = 512$--$13{,}824$), \texttt{4L-RG} reached exact $0.000\%$ optimality in \SI{0.03}{}--\SI{0.33}{s} ($2.73\times$--$5.14\times$ faster than native CUDA \texttt{PT+ICM}), whereas HiGHS MILP~\cite{huangfu2018parallelizing} and 16-thread OR-Tools CP-SAT timed out on all 5 at \SI{15}{}--\SI{29}{s}. Causal depth ablations (\texttt{Q05-E012}, \texttt{Q05-E014}) confirmed that 4-level recursion solves hard 2D tile-planted $p_{C2}=0.65$ instances ($96^2, 128^2$) to exact optimality where single-level \texttt{1L-MDR} stalls, and outperforms \texttt{1L-MDR} by $+806$ to $+982$ energy units at $n = 65{,}536$.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig4_stanford_gset_scaling.pdf}
+  \caption{Official Stanford G-set Max-Cut benchmark (\texttt{Q05-E020}, \texttt{G11}--\texttt{G81}, matched \SI{3}{}--\SI{12}{s} budgets). Pure native CUDA \texttt{PT+ICM} degrades monotonically with $n$, while \texttt{4L-RG} wins 5/5 large $7\text{k}$--$20\text{k}$ graphs.}
+  \label{fig:fig4}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\caption{Selected large Stanford G-set Max-Cut results (\texttt{Q05-E020}, matched \SI{6}{}--\SI{12}{s} budgets on RTX~4090).}
+\label{tab:gset}
+\footnotesize\setlength{\tabcolsep}{3pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Graph & $n$ & Record & Pure PT & \texttt{dSB+4L-RG} & \texttt{PT+4L-RG} \\
+\midrule
+\texttt{G62} (opt) & 7,000  & 4,870  & 4,858  & 4,866  & \textbf{4,868} \\
+\texttt{G65}       & 8,000  & 5,562  & 5,548  & 5,558  & \textbf{5,560} \\
+\texttt{G72}       & 10,000 & 7,008  & 6,984  & \textbf{6,996} & 6,988 \\
+\texttt{G77}       & 14,000 & 9,940  & 9,904  & \textbf{9,930} & 9,926 \\
+\texttt{G81}       & 20,000 & 14,060 & 14,002 & \textbf{14,038} & 14,004 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Overcoming 3D Percolation Collapse and Expander Heterogeneity (\texttt{4L-RG-v2})}
+\label{sec:v2_3d}
+Inspecting \texttt{4L-RG-v1}'s domain partitions on 3D $64^3$ ($n = 262{,}144$) immediately exposed why its relative gain dropped to $+0.021\%$. With $K = 5$ elites, the 3D sign-signature partition is clean and non-percolating ($m = 19{,}194$ compact droplets, largest cluster $0.6\%$ of $n$). However, \texttt{v1}'s fixed Level-0 cap ($m_{\mathrm{cap}} = 2048$) rejected $K = 5, 4, 3$ and forced $K$ down to $K = 2$. Because the 3D simple-cubic site percolation threshold is $p_c^{3\mathrm{D}} \approx 0.3116 < 0.50$, both binary signatures percolated at $K = 2$, welding $99.9\%$ of spins into two giant $131\text{k}$-spin sponges ($16.8\%$ intra-domain bond frustration) whose relative flip is nearly a trivial global $\mathbb{Z}_2$ inversion. Meanwhile, on random 3-regular expanders ($n = 4{,}096$), contracted macro-graphs $G^{(1)}$ exhibit $56\times$--$139\times$ weight heterogeneity where global-$c_0$ \texttt{dSB} stalls.
+
+We resolve both bottlenecks in \texttt{4L-RG-v2} (\texttt{Q05-H009}) via three mechanisms that preserve exact \texttt{float64} contraction monotonicity:
+\begin{enumerate}
+  \item \textbf{Anti-percolation dynamic level cap:} At recursion depths $\ell < \ell_{\max}$, scale $m_{\mathrm{cap}} = \max(2304, \min(32{,}768, \lfloor n/6 \rfloor))$ and refuse to decrement $K$ if the resulting largest cluster exceeds $25\%$ of $n$, enabling full 4-level 3D cascades (e.g., $262\text{k} \to 11{,}637 \to 2{,}239 \to 697 \to 189$).
+  \item \textbf{Frustration-filtered rigid-backbone hooking:} Execute \texttt{cc\_hook\_rigid\_csr\_kernel} on the satisfied strong-bond subgraph $E_{\mathrm{rigid}} = \{(u,v)\in E : \sigma_u = \sigma_v \text{ and } J_{uv} s^*_u s^*_v > \theta \overline{|J|}\}$ ($\theta = 0.25$ for continuous Gaussian 3D glasses, $\theta = 0.0$ for $\pm 1$ expanders), preventing frustrated or weak bonds from bridging domains while contracting all original edges in $E$.
+  \item \textbf{Native CUDA CSR Macro-\texttt{PT+ICM}:} For contracted graphs with $m \le m_{\mathrm{pt}}$ ($512$--$1024$), complement \texttt{dSB} with a 64-replica native CUDA CSR \texttt{PT+ICM} burst whose geometric $\beta$-ladder is scaled to the 25th--85th percentiles of $|h^{\mathrm{loc}}_a(\mathbf{1}_m)|$, mixing both massive hub domains and small boundary droplets in \SI{15}{}--\SI{35}{ms}.
+\end{enumerate}
+
+Table~\ref{tab:v2_ablation} summarizes the preregistered 5-seed causal ablation (\texttt{Q05-E028}, fresh unseen seeds \texttt{30100..30104}, rotated arm orders on headless RTX~4090). On NP-hard 3D $64^3$ (\SI{12.0}{s}/arm), anti-percolation alone raises mean gain over pure \texttt{dSB} from $+87.60$ (\texttt{v1}, $+0.020\%$) to $+2{,}305.81$ ($+0.528\%$, $d = 13.63$, 79/79 $= 100\%$ positive calls); adding rigid-backbone filtering ($\theta = 0.25$) and macro-\texttt{PT+ICM} lifts the gain further to \textbf{$+2{,}566.65 \pm 268.39$} (\textbf{$+0.588\%$}, $d = 9.56$, \textbf{$29.3\times$} \texttt{v1}, 5/5 vs.\ both pure \texttt{dSB} and \texttt{v1}, 4/5 and $+260.84$ over anti-percolation alone, 75/75 $= 100\%$ positive RG calls in \SI{448.5}{MiB} VRAM). On random 3-regular expanders at $n = 16{,}384$, \texttt{4L-RG-v2} triples the \texttt{dSB} gain over \texttt{v1} ($+120.40 \pm 34.16$ vs.\ $+36.40$, $3.31\times$, 5/5 vs.\ both pure \texttt{dSB} and \texttt{v1}). Conversely, under \texttt{AdaptPT} on small $n = 4{,}096$ expanders---where pure \texttt{AdaptPT} already reaches $5{,}187.6$ near saturation---\texttt{v2} yields $-0.40$ (1W/2T/2L), cleanly delineating the small-$n$ overhead boundary.
+
+\begin{table*}[t]
+\centering
+\caption{Preregistered 5-seed causal ablation of \texttt{4L-RG-v2} (\texttt{Q05-E028}, unseen seeds \texttt{30100..30104}, headless RTX~4090) across NP-hard 3D cubic spin glasses and random 3-regular expanders. All comparisons strictly match wall-clock budgets.}
+\label{tab:v2_ablation}
+\footnotesize\setlength{\tabcolsep}{3pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Panel (Budget) & Comparison & Record & $\Delta H \pm$ Std & Gain & $d$ & Pos.\ RG / VRAM \\
+\midrule
+3D $64^3$, 262k (\SI{12}{s}) & \texttt{v1} vs.\ Pure \texttt{dSB} & 5W/0T/0L & $+87.60 \pm 44.42$ & $+0.020\%$ & 1.97 & 98/201 (48.8\%) \\
+3D $64^3$, 262k (\SI{12}{s}) & \texttt{v2} (anti-perc) vs.\ \texttt{dSB} & 5W/0T/0L & $+2{,}305.81 \pm 169.14$ & $+0.528\%$ & 13.63 & 79/79 (100\%) \\
+3D $64^3$, 262k (\SI{12}{s}) & \textbf{\texttt{v2} (full) vs.\ \texttt{dSB}} & \textbf{5W/0T/0L} & \textbf{$+2{,}566.65 \pm 268.39$} & \textbf{$+0.588\%$} & \textbf{9.56} & \textbf{75/75 (100\%)} \\
+3D $64^3$, 262k (\SI{12}{s}) & \textbf{\texttt{v2} (full) vs.\ \texttt{v1}} & \textbf{5W/0T/0L} & \textbf{$+2{,}479.04 \pm 266.14$} ($29.3\times$) & \textbf{$+0.568\%$} & \textbf{9.32} & \SI{448.5}{MiB} \\
+3D $30^3$, 27k (\SI{10}{s}) & \texttt{PT+v2} vs.\ Pure \texttt{PT} & 5W/0T/0L & $+39.23 \pm 19.93$ & $+0.086\%$ & 1.97 & 25/25 (100\%) \\
+3-Reg 16k (\SI{10}{s}) & \textbf{\texttt{dSB+v2} vs.\ \texttt{dSB}} & \textbf{5W/0T/0L} & \textbf{$+120.40 \pm 34.16$} ($3.31\times$ \texttt{v1}) & \textbf{$+0.593\%$} & \textbf{3.53} & 70/279 (25.1\%) \\
+3-Reg 16k (\SI{10}{s}) & \texttt{dSB+v2} vs.\ \texttt{dSB+v1} & 5W/0T/0L & $+84.00 \pm 28.14$ & $+0.413\%$ & 2.99 & \SI{39.6}{MiB} \\
+3-Reg 4k (\SI{6}{s}) & \texttt{dSB+v2} vs.\ \texttt{dSB} & 5W/0T/0L & $+26.80 \pm 11.01$ & $+0.526\%$ & 2.43 & 32/224 (14.3\%) \\
+3-Reg 4k (\SI{6}{s}) & \texttt{PT+v2} vs.\ Pure \texttt{PT} & 1W/2T/2L & $-0.40 \pm 1.67$ & $-0.008\%$ & $-0.24$ & 4/15 (26.7\%) \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+\subsection{External Nonzero-Field QOBLIB Maximum Independent Set Benchmark}
+\label{sec:qoblib}
+To test \texttt{4L-RG-v2} outside zero-field spin glasses on an external combinatorial optimization benchmark with arbitrary vertex degrees and nonzero linear fields, we evaluated 10 official instances from \texttt{ZIB-AOPT/QOBLIB} \texttt{07-independentset}~\cite{koch2025qoblib} (3 unseen seeds, \SI{6.0}{s}/arm on headless RTX~4090). With binary selection $x_i = (1 + s_i)/2$ and penalty $P = 2.0$, maximizing $|I| - P\sum_{(u,v)\in E} x_u x_v$ maps identically to Ising couplings $J_{uv} = -P/4$ and nonzero linear fields $h_i = \frac{1}{2} - \frac{P}{4}\deg(i)$ (for which Houdayer ICM remains strictly isoenergetic). Every returned solution is verified conflict-free ($\sum_{(u,v)\in E} x_u x_v = 0$).
+
+\paragraph{Self-audit and zero-confound control (\texttt{Q05-E027} $\to$ \texttt{Q05-E027b}).}
+In the initial 10-instance sweep (\texttt{Q05-E027}), \texttt{AdaptPT+4L-RG-v2} matched exact optima on sparse Steiner graphs \texttt{es60fst02} (88/88) and \texttt{es60fst04} (78/78) on 3/3 seeds and matched the open best-known value (BKV) on the real-world Facebook graph \texttt{socfb-haverford76} (282/282, $\Delta = 375$). However, inspecting raw pre-repair conflict counts caught a subtle baseline confound: scaling $\beta_{\max} \propto 1/\overline{|h|}$ under-cooled pure \texttt{AdaptPT} on power-law hubs (leaving 83--258 thermal conflicts). We therefore ran an immediate zero-confound control (\texttt{Q05-E027b}, seeds \texttt{30300..30302}) giving \emph{both} arms identical quantile-cooled $\beta$-ladders and 600-pass convergence polish, achieving \textbf{0 raw conflicts across all 30/30 runs}.
+
+As shown in Table~\ref{tab:qoblib}, eliminating the confound sharply confirms the modular-structure hypothesis of real-space RG: on real-world community-structured social networks, \texttt{AdaptPT+4L-RG-v2} beats zero-confound cooled \texttt{AdaptPT} \textbf{6/6}---matching the official QOBLIB BKV on \texttt{socfb-haverford76} (282/282, $+3.33$ mean) and reaching 498/499 ($99.8\%$ of BKV, $+5.00$ mean) on \texttt{socfb-trinity100} ($\Delta = 404$) in \SI{6.0}{s}. Conversely, on the unstructured Erd\H{o}s--R\'enyi graph \texttt{R\_1000\_005\_1}, pure cooled \texttt{AdaptPT} reaches 116/117 ($99.1\%$) and outperforms \texttt{AdaptPT+v2} ($115.0$ vs.\ $113.3$), while on dense clique-complement graphs (\texttt{C500-9}, \texttt{frb45-21-3}, \texttt{hamming10-4}; \texttt{Q05-E027}), generic penalty QUBO reaches $73.7\%$--$80.0\%$ of BKV with near-zero RG hits.
+
+\begin{table*}[t]
+\centering
+\caption{Official \texttt{ZIB-AOPT/QOBLIB} \texttt{07-independentset} (MIS) benchmark (\SI{6.0}{s}/arm on headless RTX~4090, 3 seeds, 0-conflict verified). Top block: zero-confound quantile-cooled control (\texttt{Q05-E027b}, 0 raw conflicts on all 30/30 runs). Bottom block: optimal sparse Steiner and dense clique-complement boundary instances (\texttt{Q05-E027}).}
+\label{tab:qoblib}
+\footnotesize\setlength{\tabcolsep}{3pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+Instance & $n$ ($|E|$) & $\Delta$ & Ref & Pure \texttt{PT} & \texttt{PT+v2} & Record ($\bar{\Delta}$) & Best/Ref \\
+\midrule
+\texttt{socfb-haverford76} & 1,446 (59.6k) & 375 & 282 (BKV) & 279 / 278.0 & \textbf{282} / \textbf{281.3} & \textbf{3W/0T/0L ($+3.33$)} & \textbf{100.0\%} \\
+\texttt{socfb-trinity100}  & 2,613 (112k)  & 404 & 499 (BKV) & 495 / 492.7 & \textbf{498} / \textbf{497.7} & \textbf{3W/0T/0L ($+5.00$)} & \textbf{99.8\%} \\
+\texttt{R\_500\_005\_1}    & 500 (6.3k)    & 39  & 91 (BKV)  & 90 / 89.7   & \textbf{90} / \textbf{90.0}   & 1W/2T/0L ($+0.33$) & 98.9\% \\
+\texttt{R\_1000\_005\_1}   & 1,000 (24.7k) & 76  & 117 (BKV) & \textbf{116} / \textbf{115.0} & 114 / 113.3 & 0W/1T/2L ($-1.67$) & 99.1\% (PT) \\
+\texttt{sorrell7}          & 2,048 (39.4k) & 41  & 198 (BKV) & 180 / 179.0 & \textbf{182} / \textbf{179.7} & 1W/0T/2L ($+0.67$) & 91.9\% \\
+\midrule
+\texttt{es60fst02} / \texttt{04} & 186 / 162 & 4 & 88 / 78 (OPT) & 88 / 78 & \textbf{88} / \textbf{78} & 3/3 exact OPT & \textbf{100.0\%} \\
+\texttt{C500-9}/\texttt{frb45}/\texttt{ham10} & 500--1,024 & 68--205 & 57 / 45 / 40 & 44 / 32 / 30 & 42 / 34 / 31 & Dense boundary & 73.7--80.0\% \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+\subsection{Companion QOBLIB GPU Solvers: Ten New Verified \texttt{08-network} World Records and Sub-Second MIS / LABS Benchmarks}
+\label{sec:qoblib_records}
+To separate the capabilities of our general Ising/QUBO operator (\texttt{GPU-4L-RG}) from problem-structured resident-VRAM CUDA kernels built on the same NVRTC architecture, we also evaluated three official \texttt{ZIB-AOPT/QOBLIB}~\cite{koch2025qoblib} tracks directly against published leaderboard entries on a single RTX~4090 (all runs initialized strictly from random states with zero access to published solutions):
+
+\paragraph{\texttt{08-network} (10 new official best-known values, \texttt{Q05-E030}/\texttt{E030b}).}
+In the min-congestion 2-in/2-out digraph design problem (\texttt{d3ver0int.zpl}, $N \le 24$, $|E| = 2N \le 48$), exact LP strong duality expresses the fractional multicommodity-flow congestion of any strongly connected candidate digraph $G$ as
+\begin{equation}
+  z_{\mathrm{LP}}(G) = \max_{w \in \Delta_E} \sum_{s=1}^{N} \sum_{t \neq s} 1000\,T_{s,t}\,d_w(s,t),
+\end{equation}
+where $d_w(s,t)$ is the shortest-path distance under edge dual weights $w \in \Delta_E$. Evaluating this primal-dual saddle point \emph{inside a single CUDA warp} (32 threads in registers and L1 shared memory via warp-parallel Dijkstra and 56-step Polyak Entropic Mirror Ascent) achieves \textbf{1,361,702 digraphs/s} on \texttt{network12} ($+0.025\%$ midpoint error vs.\ exact HiGHS LP) and \textbf{259,444 digraphs/s} on \texttt{network24} ($-0.001\%$ error)---roughly $5{,}000\times$ faster than single-core HiGHS LP---while providing dual bottleneck shadow prices $w_e$ at zero extra cost. Coupling this warp evaluator to 128 independent 8-replica GPU Parallel Tempering ladders ($1{,}024$ walkers) with a joint topology/QAP move set (22\% $O(N)$ \texttt{Vertex-Swap}$(u,v)$ graph isomorphisms, 40\% dual-guided bottleneck 2-exchanges, 18\% uniform 2-exchanges, 20\% 3-exchanges), followed by exact CPU HiGHS LP re-ranking/polish and exact HiGHS MILP integral flow certification, \textbf{strictly improved all 10 consecutive open QOBLIB records \texttt{network14}--\texttt{network23}} (by $-100$ to $-14{,}020$, up to $-2.27\%$) and matched \texttt{network11}--\texttt{network13} (Table~\ref{tab:qoblib_network}). Every exported \texttt{.sol} file passed both our zero-shared-code verifier matching all checks of ZIB's Rust \texttt{check\_network} binary and ZIB's \texttt{check\_submission.py} CI validator (13/13 OK). On \texttt{network24}, the same pipeline reached $676{,}868$ vs.\ the curated $663{,}688$ reference ($+13{,}180$), which we record transparently as an open boundary.
+
+\begin{table*}[t]
+\centering
+\caption{Official \texttt{ZIB-AOPT/QOBLIB} \texttt{08-network} results (\texttt{Q05-E030}/\texttt{E030b}, single RTX~4090 + 16 CPU HiGHS workers, pure random starts). All 10 improvements (\texttt{network14}--\texttt{network23}) and 3 matched open BKVs (\texttt{network11}--\texttt{network13}) passed exact HiGHS MILP integral flow certification, independent \texttt{d3ver0int.zpl} constraint verification, and \texttt{check\_submission.py} validation.}
+\label{tab:qoblib_network}
+\footnotesize\setlength{\tabcolsep}{3pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Instance & Prior BKV & \textbf{Verified $z$} & $\Delta$ vs.\ BKV & GPU Evals (Rate) & Wall & Status \\
+\midrule
+\texttt{network11}--\texttt{13} & 238,334 / 276,474 / 300,620 & \textbf{238,334} / \textbf{276,474} / \textbf{300,620} & $0$ & 17.5--20.7M (0.87--1.19M/s) & \SI{35.6}{}--\SI{42.5}{s} & Matched (3/3) \\
+\texttt{network14} & 343,091 & \textbf{341,300} & \textbf{$-1{,}791$ ($-0.52\%$)} & 15.41M (770k/s) & \SI{42.2}{s} & \textbf{New Record} \\
+\texttt{network15} & 370,870 & \textbf{370,770} & \textbf{$-100$ ($-0.03\%$)} & 43.71M (699k/s) & \SI{90.2}{s} & \textbf{New Record} \\
+\texttt{network16} & 397,908 & \textbf{395,847} & \textbf{$-2{,}061$ ($-0.52\%$)} & 40.35M (645k/s) & \SI{93.5}{s} & \textbf{New Record} \\
+\texttt{network17} & 437,000 & \textbf{434,728} & \textbf{$-2{,}272$ ($-0.52\%$)} & 30.19M (482k/s) & \SI{95.2}{s} & \textbf{New Record} \\
+\texttt{network18} & 473,375 & \textbf{470,500} & \textbf{$-2{,}875$ ($-0.61\%$)} & 10.41M (416k/s) & \SI{48.8}{s} & \textbf{New Record} \\
+\texttt{network19} & 492,924 & \textbf{489,952} & \textbf{$-2{,}972$ ($-0.60\%$)} & 11.13M (371k/s) & \SI{54.9}{s} & \textbf{New Record} \\
+\texttt{network20} & 528,528 & \textbf{516,871} & \textbf{$-11{,}657$ ($-2.21\%$)} & 10.08M (335k/s) & \SI{55.3}{s} & \textbf{New Record} \\
+\texttt{network21} & 569,273 & \textbf{560,581} & \textbf{$-8{,}692$ ($-1.53\%$)} & 21.08M (281k/s) & \SI{110.3}{s} & \textbf{New Record} \\
+\texttt{network22} & 618,135 & \textbf{604,115} & \textbf{$-14{,}020$ ($-2.27\%$)} & 22.34M (255k/s) & \SI{123.2}{s} & \textbf{New Record} \\
+\texttt{network23} & 659,369 & \textbf{645,643} & \textbf{$-13{,}726$ ($-2.08\%$)} & 20.36M (233k/s) & \SI{121.6}{s} & \textbf{New Record} \\
+\texttt{network24} & 663,688 & 676,868 & $+13{,}180$ ($+1.99\%$) & 21.66M (216k/s) & \SI{142.1}{s} & Open boundary \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+\paragraph{Companion \texttt{07-independentset} and \texttt{02-labs} GPU speed benchmarks.}
+Where generic penalty QUBO stalled on dense clique-complement MIS (Sec.~\ref{sec:qoblib}), dedicated shared-memory CUDA kernels (\texttt{GPU-CliquePAWS} and 256-walker \texttt{GPU-BLS}) matched \textbf{9/9 tested open \texttt{07-independentset} BKVs} (0-conflict verified) $5.1\times$--$1{,}540\times$ faster than prior entries: exact OPT \texttt{frb53-24-1} $= 53$ (\SI{1.63}{s}, $73.6\times$ vs.\ \SI{120}{s}), open BKV \texttt{frb100-40} $= 97$ (\SI{4.67}{s}, $360\times$--$1{,}540\times$ vs.\ \SI{1680}{}--\SI{7200}{s}), \texttt{R\_500\_005\_1} (91, \SI{0.19}{s}), \texttt{R\_1000\_005\_1} (117, \SI{0.23}{s}), \texttt{socfb-haverford76} (282, \SI{0.26}{s}), \texttt{socfb-trinity100} (499, \SI{0.35}{s}), \texttt{sorrell7} (198, \SI{0.60}{s}), \texttt{keller6} (59, \SI{0.93}{s}), and \texttt{C4000-5} (18, \SI{2.43}{s}). Likewise, a 1,024-walker CUDA \texttt{GPU-LABS-ILS-Tabu + Skew-Bridge} kernel ($\approx 1.1\times 10^{10}$ evals/s, \texttt{Q05-E029}) matched 7 open \texttt{02-labs} BKVs from \texttt{labs077} $= 358$ through \texttt{labs100} $= 578$ (\SI{0.42}{s} post-bridge).
+
+% ===========================================================================
+\section{Known Failure Modes, Negative Controls, and Open Gates}
+\label{sec:limits}
+
+Real-space domain renormalization exploits spatial or modular correlation structure. Where such geometry is absent, \texttt{4L-RG} offers no advantage, and we publish all observed negative controls:
+\begin{enumerate}
+  \item \textbf{Dense Sherrington--Kirkpatrick (SK) spin glasses~\cite{sherrington1975solvable}:} All-to-all couplings collapse spatial domains into trivial partitions; \texttt{4L-RG} matches baseline \texttt{dSB} within $0.01\%$ (\texttt{Q05-E003}).
+  \item \textbf{Random 3-SAT at the phase transition ($\alpha = 4.26$):} Higher-order expander hypergraph connectivity yielded 0/12 wins against local search baselines (\texttt{Q05-E009}).
+  \item \textbf{Small-$n$ expanders and unstructured random MIS under \texttt{AdaptPT}:} While \texttt{4L-RG-v2} resolves the 3D $64^3$ percolation collapse ($+0.020\% \to +0.588\%$, $29.3\times$) and triples \texttt{dSB} gains on $16\text{k}$ 3-regular expanders ($+0.593\%$, 5/5), pure \texttt{AdaptPT} already mixes near-optimally on small $n = 4{,}096$ expanders (\texttt{v2}: $-0.40$, 1W/2T/2L) and outperforms \texttt{AdaptPT+v2} on unstructured Erd\H{o}s--R\'enyi MIS \texttt{R\_1000\_005\_1} ($115.0$ vs.\ $113.3$, \texttt{Q05-E027b}).
+  \item \textbf{Dense clique-complement QUBO/MIS graphs:} On high-density QOBLIB MIS instances (\texttt{C500-9}, \texttt{frb45-21-3}, \texttt{hamming10-4}; $\Delta = 68$--$205$), generic penalty Ising formulations stall at $73.7\%$--$80.0\%$ of published records with near-zero RG gains, underscoring that spatial domain coarsening requires sparse or modular structure.
+  \item \textbf{Open external gates and \texttt{network24} boundary:} On the largest tested \texttt{08-network} instance (\texttt{network24}), our pure-random-start GPU pipeline stopped at $676{,}868$ vs.\ the curated $663{,}688$ reference ($+1.99\%$, Table~\ref{tab:qoblib_network}). More broadly, although we verified portability across four GPUs spanning three NVIDIA generations (Ampere \texttt{sm\_86}, Ada Lovelace \texttt{sm\_89}, Blackwell \texttt{sm\_121}) and two OS/ISA stacks (Windows \texttt{x86\_64} and Linux \texttt{aarch64}), all experiments were executed by a single laboratory. Comparisons against commercial MIP solvers (Gurobi/CPLEX), third-party GPU-native annealing frameworks, datacenter HBM GPUs (A100/H100), and \textbf{independent third-party external reproduction} remain open and are required before claiming broad state-of-the-art superiority.
+\end{enumerate}
+
+% ===========================================================================
+\section{Conclusion and Reproducibility}
+\label{sec:conclusion}
+
+Moving recursive real-space domain renormalization completely onto the GPU via lock-free Shiloach--Vishkin CUDA C++ kernels transforms \texttt{4L-RG} into a low-overhead, engine-agnostic accelerator that scales linearly to $n = 1{,}048{,}576$ spins in \SI{1.03}{GiB} VRAM ($4{,}194{,}304$ spins in \SI{2.97}{GiB}) and consistently improves both thermodynamic-length Katzgraber adaptive native CUDA \texttt{PT+ICM} and native CUDA \texttt{dSB} on spatially structured and modular frustrated spin glasses. Adding anti-percolation dynamic capping, frustration-filtered rigid-backbone hooking, and arbitrary-degree nonzero-field CSR macro-\texttt{PT+ICM} (\texttt{4L-RG-v2}) resolves the 3D $64^3$ percolation bottleneck by $29.3\times$ ($+0.588\%$, 100\% positive calls), triples large-expander \texttt{dSB} gains ($3.31\times$), and matches or approaches official open QOBLIB records on real-world modular social networks while preserving transparent failure boundaries on dense and unstructured graphs. Extending the same resident-VRAM CUDA paradigm to companion QOBLIB solvers produced 10 new independently verified official \texttt{08-network} world records (\texttt{network14}--\texttt{network23}, up to $-2.27\%$ below prior BKVs) and matched 9/9 tested open \texttt{07-independentset} BKVs in \SI{0.19}{}--\SI{4.67}{s}. All source code, unit tests, deterministic generators, clean-room mathematical specifications (\texttt{PAPER\_SPEC.md}), and one-command benchmark scripts are released under the MIT license at \url{https://github.com/Axyndra-Research/axyndra-rg-ising} and documented at \url{https://axyndra-research.org/q-genesis/}.
+
+\begin{acknowledgments}
+All computations were executed on local consumer hardware without external cloud expenditure. We welcome independent clean-room reimplementations, adversarial stress tests, and external baseline comparisons via \texttt{chris@axyndra-research.org}.
+\end{acknowledgments}
+
+\bibliographystyle{apsrev4-2}
+\bibliography{references}
+
+\end{document}

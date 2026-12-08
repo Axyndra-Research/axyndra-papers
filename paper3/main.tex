@@ -1,0 +1,143 @@
+\documentclass[aps,pre,twocolumn,superscriptaddress,amsmath,amssymb,floatfix]{revtex4-2}
+
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{siunitx}
+\usepackage{microtype}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  citecolor=blue!60!black,
+  urlcolor=teal!70!black
+}
+
+\begin{document}
+
+\title{Structure-First GPU+Exact Hybrid Optimization:\\
+Breaking Three ZIB-QOBLIB Tracks on a Single Consumer RTX 4090\\
+(and Honest Failure Boundaries)}
+
+\author{Christopher Aleman}
+\email{chris@axyndra-research.org}
+\affiliation{Axyndra Research (Project Q-Genesis), Independent Computational Science Laboratory}
+
+\date{\today}
+
+\begin{abstract}
+Generic metaheuristics and unspecialized QUBO formulations frequently stall on large combinatorial optimization benchmarks not because consumer GPUs lack raw throughput, but because flattening algebraic, geometric, or dual structure destroys the exact invariances that make hard instances tractable. Here we demonstrate a \emph{structure-first GPU+Exact hybrid} methodology executed entirely on a single consumer NVIDIA RTX~4090 (\SI{24}{GiB} GDDR6X) paired with open-source exact HiGHS LP/MILP certification, achieving verified best-known and proven-optimal results across three distinct tracks of the Zuse Institute Berlin Quantum Optimization Benchmarking Library (QOBLIB)~\cite{koch2025qoblib}---all with 100\% zero reference leakage, independent exact-arithmetic verification, and full inclusive wall-clock accounting.
+First, on \texttt{08-network} (min-congestion 2-in/2-out directed network design), warp-native CUDA LP strong-duality evaluation ($\text{259k--1.36M}$ digraphs/s) combined with QAP vertex-swap Parallel Tempering and exact HiGHS integral-flow certification secures \textbf{10/10 uncontested all-time \#1 world records} across \texttt{network14--network23} (up to $-20{,}302$ / $-3.08\%$ vs.\ official BKVs; PR~\#109), while disclosing our $+0.27\%$ boundary on \texttt{network24}.
+Second, on \texttt{06-portfolio} (multi-period integer portfolio optimization), uncovering exact numerical rank $r = 29$ across every rolling covariance matrix $H_t$ enables Rank-$r$ Spectral-Factor-LP relaxation paired with five warp-native exact-\texttt{int64} CUDA kernels (0-bit drift vs.\ exact rational arithmetic) and Viterbi Chain-DP, achieving \textbf{192/192 undefeated vs.\ \texttt{main}}, \textbf{128/128 undefeated vs.\ all four competing open PRs} on \texttt{a200}/\texttt{a400} (80 strict all-time \#1 improvements up to $-986{,}875$ and 16 proven optimalities at $\lambda=0$), and 19 strict improvements + 8 proven optimalities on \texttt{a050} (PR~\#110), while disclosing 4 \texttt{a050} $\lambda=0.01$ instances trailing PR~\#105.
+Third, on \texttt{04-steiner} (3D VLSI node-disjoint Steiner tree packing), exploiting strictly unit edge weights ($\min \sum_k (|V_k|-1)$) and bounded terminal count ($t \le 6 \implies 2^{t-1}-1 \le 31$ subset masks) yields a single-launch block-synchronized CUDA exact Dreyfus--Wagner engine with exact Red-Sea Manhattan plateau parting and batched sub-cluster ruin-and-recreate, completing all \textbf{190/190} instances with \textbf{22} strict all-time \#1 improvements over both competing open PRs (\#62 and \#88) (plus \textbf{153} exact ties; 175/190 matching or beating every PR), \textbf{10} proven global optimalities, and exact global lower bounds $\mathrm{LB}_{\mathrm{ind}}$ on every instance at \SI{19.7}{s} mean inclusive runtime vs.\ \SI{600}{s}--\SI{5{,}437}{s} (PR~\#111).
+Finally, we document our decisive negative-control kill gate on real \texttt{Qwen3.5 BF16} post-training quantization rounding (\texttt{Q06-E004B}: 0/192 wins vs.\ \SI{0.05}{s} coordinate descent on dense full-rank PSD activation Hessians), and unify all four engines behind an MIT-licensed NVRTC-JIT Python package (\texttt{axyndra-opt v0.1.0}) and zero-dependency local MCP sidecar (\texttt{axyndra-opt-mcp}) with automatic structure detection, negative-control gating, and mandatory independent verification on every solve.
+\end{abstract}
+
+\maketitle
+
+% ===========================================================================
+\section{Introduction}
+\label{sec:intro}
+
+The central thesis of Project Q-Genesis~\cite{aleman2026rgising} is \emph{intelligence without brute force}: before invoking stochastic sampling, parallel tempering, or generic QUBO mappings on a discrete optimization problem, one should identify the exact mathematical structure governing its hard constraints and low-energy manifold, compile native GPU primitives directly in that reduced or dual representation, and pair GPU search with exact open-source LP/MILP certification~\cite{huangfu2018highs}.
+
+To test this thesis beyond synthetic spin lattices, we targeted three structurally distinct, actively contested tracks of the ZIB Quantum Optimization Benchmarking Library (QOBLIB)~\cite{koch2025qoblib} under strict zero-reference-leakage rules (never reading published reference solutions during search), independent zero-shared-code exact verification mirroring ZIB's official Rust checkers, and a single consumer NVIDIA RTX~4090 (\SI{24}{GiB}) with \SI{0}{\$} cloud spend. Crucially, to guard against confirmation bias, we also enforced preregistered kill gates on dense full-rank positive semi-definite (PSD) neural network quantization rounding~\cite{frantar2023gptq} and built that negative control directly into our automatic solver router.
+
+% ===========================================================================
+\section{Four Structural Regimes and GPU+Exact Engines}
+\label{sec:methods}
+
+\subsection{Track 1: \texttt{08-network} --- Warp-Native Primal-Dual LP Strong Duality + QAP Vertex-Swap PT}
+In QOBLIB \texttt{08-network}, one must construct a strongly connected 2-in/2-out simple directed graph on $N \le 24$ vertices minimizing maximum edge congestion under an integer multicommodity demand matrix $T$. Rather than solving $O(N^2)$ linear programs on CPU, we exploit LP strong duality inside a single 32-lane CUDA warp:
+\begin{equation}
+  z_{\mathrm{LP}}(G) = \max_{w \in \Delta_E} \sum_{s,t} 1000\, T_{st}\, d_w(s,t),
+\end{equation}
+using register-resident multiplicative-weights updates over $E = 2N \le 48$ directed arcs and warp-shuffle shortest paths to evaluate $259\text{k}$--$1.36\text{M}$ candidate digraphs/s on RTX~4090. Pairing bottleneck-guided 2/3-exchanges with exact $O(N)$ QAP vertex-label swaps ($u \leftrightarrow v$) inside 1,024-walker GPU Parallel Tempering, followed by exact HiGHS Dual Simplex re-ranking, 2-exchange/vertex-swap polish, and exact HiGHS MILP integral-flow certification yields 100\% feasible verified solutions.
+
+\subsection{Track 2: \texttt{06-portfolio} --- Exact Rank-29 Spectral Covariance Factorization + Exact-\texttt{int64} CUDA Kernels}
+Across every \texttt{a050} ($N=50$), \texttt{a200} ($N=200$), and \texttt{a400} ($N=400$) instance in QOBLIB \texttt{06-portfolio}~\cite{markowitz1952portfolio}, the rolling sample covariance risk matrices $H_t$ exhibit exact numerical rank $r = 29$ (leaving a $171$--$371$-dimensional zero-risk hedged nullspace on \texttt{a200}/\texttt{a400}). Factoring $H_t = F_t^\top F_t$ ($F_t \in \mathbb{R}^{29 \times N}$) converts dense $O(N^2)$ quadratic risk into 29 separable 1D factor exposures for cached-CSC piecewise-linearized HiGHS Factor LPs. Multi-scale feasible integer roundings are refined in parallel on RTX~4090 using five warp-native exact-\texttt{int64} CUDA kernels (\texttt{0}-bit drift vs.\ ZIB's exact BigRational checker): (i) full-$T$ single-asset Viterbi Chain-DP, (ii) exhaustive $O(TN^2)$ 2-asset hedged/swap descent, (iii) 3-asset hedged-triplet sweeps testing all 8 sign combos, (iv) contiguous multi-day $[t_1,t_2]$ window sweeps (zero interior rebalancing penalty), and (v) forward-backward Block-Gibbs conditional single-day Parallel Tempering with atomic 4-asset hedged-pair swaps, stitched via neighbor-conditioned elite pools and exact Viterbi Chain-DP. At $\lambda = 0$, the exact multi-period integer linear program is solved to proven global optimality (\texttt{mip\_rel\_gap = 0.0}) via HiGHS MILP.
+
+\subsection{Track 3: \texttt{04-steiner} --- Single-Launch Block-Sync CUDA Exact Dreyfus--Wagner + Red-Sea Plateau Surfing}
+Auditing all 190 QOBLIB \texttt{04-steiner} 3D switchbox instances~\cite{hoang2012steiner} reveals two exact invariants: (i) every arc in all 190 instances has unit weight $w = 1$, making edge-cost minimization exact equivalence to minimizing $\sum_{k=1}^K (|V_k|-1)$ over node-disjoint connected subgraphs; and (ii) every net has at most $t \le 6$ terminals, bounding Dreyfus--Wagner~\cite{dreyfus1971steiner} subset DP to $2^{t-1}-1 \le 31$ masks. We compile a single-launch block-synchronized CUDA kernel (\texttt{dw\_solve\_net\_block\_kernel}) where one 1,024-thread block executes all $\le 31$ masks, active-frontier shortest-path waves via \SI{20}{ns} \texttt{\_\_syncthreads()} barriers, and zero-copy VRAM backtracking in a single launch, batched across RTX~4090's 128 SMs. Batched independent-net DW immediately provides a rigorous global lower bound $\mathrm{LB}_{\mathrm{ind}} = \sum_k \mathrm{opt}_k$ (and instant optimality certification whenever cost equals $\mathrm{LB}_{\mathrm{ind}}$, augmented by exact directed multi-commodity arborescence HiGHS MILP on small grids $V \le 1{,}500$). For congested grids, batched GPU PathFinder~\cite{mcmurchie1995pathfinder} is refined by \emph{Red-Sea tie-breaking repulsion} ($\text{base} = 10{,}000$, mild repulsion away from slack nets' desired corridors so tree length never increases while zero-cost Manhattan plateaus part), batched 2--4-net exhaustive-order GPU rip-up, and batched 4--10-net sub-cluster GPU PathFinder ruin-and-recreate with controlled valley-crossing on auxiliary basins.
+
+% ===========================================================================
+\section{QOBLIB Triple-Crown Results}
+\label{sec:results}
+
+\begin{table*}[t]
+\centering
+\caption{Summary of verified QOBLIB Triple-Crown results on a single consumer RTX~4090 (100\% zero reference leakage, independent exact verification mirroring ZIB Rust checkers, full inclusive runtimes).}
+\label{tab:triple_crown}
+\begin{tabular}{llrrrrl}
+\toprule
+\textbf{QOBLIB Track} & \textbf{PR / Scope} & \textbf{Instances} & \textbf{vs.\ \texttt{main}} & \textbf{Strict \#1 vs.\ All PRs} & \textbf{Proven Opt.} & \textbf{Key Margin / Boundary} \\
+\midrule
+\texttt{08-network} & PR~\#109 (\texttt{network11--23}) & 13 & 10 new, 3 tie & \textbf{10 / 10} (\texttt{14--23}) & 0 & Up to $-20{,}302$ ($-3.08\%$); \texttt{net24} $+0.27\%$ \\
+\texttt{06-portfolio} (\texttt{a200}/\texttt{a400}) & PR~\#110 (all open) & 128 & \textbf{128 / 128} new & \textbf{80 \#1 + 48 tie} (0 loss) & \textbf{16} & Up to $-986{,}875$ (\texttt{a400\_t15\_s01\_l1e-02}) \\
+\texttt{06-portfolio} (\texttt{a050}) & PR~\#110 (full suite) & 64 & \textbf{64 / 64} (19 new) & \textbf{4 \#1 + 56 tie} & \textbf{8} & 4 \texttt{l1e-02} trail PR~\#105 ($+991$--$+4{,}742$) \\
+\texttt{04-steiner} & PR~\#111 (full) & 190 & 147 new, 2 imp., 39 tie & \textbf{22 \#1 + 153 tie} & \textbf{10} & Mean 19.7\,s vs.\ 600--5,437\,s; 15 trail by $+1$--$+2$ \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{table}[t]
+\centering
+\caption{Selected \texttt{08-network} (PR~\#109), high-risk \texttt{06-portfolio} $\lambda=0.01$ (PR~\#110), and \texttt{04-steiner} (PR~\#111) all-time \#1 records.}
+\label{tab:highlights}
+\begin{tabular}{lrrr}
+\toprule
+\textbf{Instance} & \textbf{Axyndra} & \textbf{Best Prior/PR} & \textbf{Gain} \\
+\midrule
+\texttt{network18} & \textbf{468,728} & 469,000 (PR~\#106) & $-272$ \\
+\texttt{network19} & \textbf{483,750} & 488,895 (PR~\#106) & $-5{,}145$ \\
+\texttt{network22} & \textbf{600,719} & 604,540 (PR~\#106) & $-3{,}821$ \\
+\texttt{network23} & \textbf{639,067} & 639,739 (PR~\#106) & $-672$ \\
+\midrule
+\texttt{a400\_t15\_s01\_l1e-02} & \textbf{$-$2,763,328} & $-$1,776,453 & $-986{,}875$ \\
+\texttt{a400\_t15\_s00\_l1e-02} & \textbf{$-$2,565,502} & $-$1,606,295 & $-959{,}207$ \\
+\texttt{a400\_t15\_s02\_l1e-02} & \textbf{$-$2,549,182} & $-$1,707,944 & $-841{,}238$ \\
+\texttt{a400\_t15\_orig\_l1e-02} & \textbf{$-$2,965,992} & $-$2,360,709 & $-605{,}283$ \\
+\texttt{a200\_t15\_s00\_l1e-02} & \textbf{$-$1,019,886} & $-$637,352 & $-382{,}534$ \\
+\texttt{a050\_t15\_s00\_l1e-02} & \textbf{$-$87,191} & $-$83,001 & $-4{,}190$ \\
+\midrule
+\texttt{stp\_s060\_l4\_t5\_h1\_rs24098} & \textbf{1,774} & 1,777 (PR~\#88) & $-3$ \\
+\texttt{stp\_s070\_l2\_t6\_h1\_rs37235} & \textbf{1,635} & 1,638 (PR~\#88) & $-3$ \\
+\texttt{stp\_s060\_l5\_t5\_h0\_rs24098} & \textbf{1,386} & 1,388 (PR~\#88) & $-2$ \\
+\texttt{stp\_s080\_l4\_t3\_h1\_rs97531} & \textbf{1,350} & 1,352 (PR~\#88) & $-2$ \\
+\texttt{stp\_s100\_l5\_t3\_h1\_rs24098} & \textbf{1,597} & 1,599 (PR~\#88) & $-2$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:triple_crown} and Table~\ref{tab:highlights} summarize the verified Triple-Crown results. On \texttt{08-network}, our two-wave iterative GPU-PT $\leftrightarrow$ Exact HiGHS LP pipeline beat both official BKVs and competing PR~\#106 across all 10 instances \texttt{network14--23}. On \texttt{06-portfolio}, our Portfolio~v2 deepening (\texttt{Q07-E009B}) improved 24/24 high-$\lambda$ \texttt{a200}/\texttt{a400} crown jewels by an additional $-155{,}313$ total points beyond our already-undefeated Portfolio~v1 sweep (\texttt{Q07-E008}), while securing 64/64 undefeated vs.\ \texttt{main} on \texttt{a050}. On \texttt{04-steiner}, our full 190-instance sweep (\texttt{Q07-E010B}) plus Pass-2 deepening (\texttt{Q07-E010C}) passed 190/190 ZIB CI validation checks, delivering 147 first verified solutions for open instances on \texttt{main}, 2 strict improvements over \texttt{main} BKVs (\texttt{374} vs.\ \texttt{375} and \texttt{475} vs.\ \texttt{476}), 22 strict all-time \#1 records over both competing open PRs (\#62 and \#88, up to $-3$ vs.\ PR~\#88 and $-18$ vs.\ PR~\#62), 153 exact ties with the best open PR, 10 proven global optimalities, and exact global lower bounds $\mathrm{LB}_{\mathrm{ind}}$ on all 190/190 instances in \SI{19.7}{s} mean inclusive wall-clock time.
+
+% ===========================================================================
+\section{Honest Negative Controls and Automatic Gating}
+\label{sec:negatives}
+
+A structure-first thesis is only scientifically falsifiable if it predicts where GPU multi-scale or low-rank heuristics \emph{must fail}. In preregistered experiment \texttt{Q06-E004B} (\texttt{Q-Neural}), we evaluated GPU \texttt{AEG-QUBO} rounding against \texttt{RTN+CD}, \texttt{GPTQ}~\cite{frantar2023gptq}, and \texttt{AdaRound} on real \texttt{Qwen3.5 BF16} Layer-0 weights ($d=512$, 1,024 disjoint calibration vs.\ evaluation tokens, $0\%$ overlap, full-rank activation Hessians $\mathrm{rank}(H)=512$, $\kappa = 255.6$). \texttt{AEG-QUBO} improved over \SI{0.05}{s} coordinate descent on \textbf{0/192 row-runs} while taking \SI{10.4}{s}--\SI{12.4}{s} ($150\times$--$250\times$ slower), with \texttt{AEGSelfGate} tripping on $79.7\%$ of rows. Dense full-rank PSD activation bowls lack both sparse frustrated domain walls and low-rank hedged nullspaces; simple $O(d)$ coordinate descent already minimizes them in milliseconds. We strictly enforced our kill gate, archived the negative branch, and encoded an explicit \texttt{dense\_full\_rank\_psd} router rule inside \texttt{axyndra-opt}.
+
+Additional transparent boundaries preserved in our ledger include: (i) \texttt{network24} ($665{,}533$ vs.\ official $663{,}688$, $+0.27\%$); (ii) four \texttt{a050} $\lambda=0.01$ instances where $B=20 < r=29$ eliminates the zero-risk nullspace (beating \texttt{main} by $-8{,}366$ to $-43{,}179$ while trailing PR~\#105 by $+991$ to $+4{,}742$); (iii) \texttt{04-steiner} instances where 15/190 heavily congested switchboxes trail the best 600\,s--5,437\,s open PR by $+1$ to $+2$ edges (including 2 $+1$ gaps vs.\ \texttt{main}: \texttt{356} vs.\ \texttt{355} and \texttt{390} vs.\ \texttt{389}); and (iv) temporary penalty relaxation ($P=1.15$) on QOBLIB MIS (0/9 vs.\ strict penalty).
+
+% ===========================================================================
+\section{Unified Open-Source Release: \texttt{axyndra-opt} and \texttt{axyndra-opt-mcp}}
+\label{sec:software}
+
+To translate these verified research engines into reusable infrastructure, we package all four solvers into \texttt{axyndra-opt v0.1.0} (MIT license, \url{https://github.com/Axyndra-Research/axyndra-opt}), requiring zero C++ build toolchain via runtime NVRTC CUDA compilation:
+\begin{itemize}
+  \item \textbf{Automatic Structure Router (\texttt{detect\_structure}):} inspects sparsity, numerical rank, and definiteness to dispatch sparse spin glasses to \texttt{4L-RG-v2}/\texttt{CorrTunnel+AEG}, low-rank dense QPs (including financial portfolios and diversity-constrained RAG/context packing) to \texttt{Spectral-Factor-LP + GPU polish}, and dense full-rank PSD bowls immediately to fast $O(N)$ coordinate descent.
+  \item \textbf{Mandatory Independent Verification:} every \texttt{SolveResult} carries a zero-shared-code exact \texttt{VerificationReport} asserting all constraints and objective equality.
+  \item \textbf{Local AI MCP Sidecar (\texttt{axyndra-opt-mcp}):} a zero-dependency JSON-RPC 2.0 \texttt{stdio} MCP server allowing local LLM agents (\texttt{sglang}/\texttt{vLLM}/Ollama, Antigravity, Cursor, Claude Desktop) to offload constrained routing, allocation, and RAG packing to verified sub-second GPU+Exact solvers (verified end-to-end at \SI{0.133}{s} for low-rank RAG allocation and \SI{0.138}{s} for proven-optimal 3D Steiner routing, with the full 5-regime reproducibility suite \texttt{axyndra-opt bench} completing in \SI{23.35}{s} on RTX~4090).
+\end{itemize}
+
+% ===========================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+
+Exploiting problem-specific mathematical structure---LP strong duality in warp registers, exact rank-29 spectral nullspaces, and unit-weight bounded-terminal block-sync Dreyfus--Wagner---allows a single consumer RTX~4090 to match or surpass specialized multi-thousand-second submissions across three distinct ZIB-QOBLIB tracks, while honest negative controls prevent misapplying GPU metaheuristics to dense convex regimes. All code, verifiers, and raw experiment ledgers are released for independent external reproduction.
+
+\bibliographystyle{apsrev4-2}
+\bibliography{references}
+
+\end{document}
