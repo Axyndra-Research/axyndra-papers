@@ -30,7 +30,7 @@ Breaking Three ZIB-QOBLIB Tracks on a Single Consumer RTX 4090\\
 Generic metaheuristics and unspecialized QUBO formulations frequently stall on large combinatorial optimization benchmarks not because consumer GPUs lack raw throughput, but because flattening algebraic, geometric, or dual structure destroys the exact invariances that make hard instances tractable. Here we demonstrate a \emph{structure-first GPU+Exact hybrid} methodology executed entirely on a single consumer NVIDIA RTX~4090 (\SI{24}{GiB} GDDR6X) paired with open-source exact HiGHS LP/MILP certification, achieving verified best-known and proven-optimal results across three distinct tracks of the Zuse Institute Berlin Quantum Optimization Benchmarking Library (QOBLIB)~\cite{koch2025qoblib}---all with 100\% zero reference leakage, independent exact-arithmetic verification, and full inclusive wall-clock accounting.
 First, on \texttt{08-network} (min-congestion 2-in/2-out directed network design), warp-native CUDA LP strong-duality evaluation ($\text{259k--1.36M}$ digraphs/s) combined with QAP vertex-swap Parallel Tempering and exact HiGHS integral-flow certification secures \textbf{10/10 uncontested all-time \#1 world records} across \texttt{network14--network23} (up to $-20{,}302$ / $-3.08\%$ vs.\ official BKVs; PR~\#109), while disclosing our $+0.27\%$ boundary on \texttt{network24}.
 Second, on \texttt{06-portfolio} (multi-period integer portfolio optimization), uncovering exact numerical rank $r = 29$ across every rolling covariance matrix $H_t$ enables Rank-$r$ Spectral-Factor-LP relaxation paired with five warp-native exact-\texttt{int64} CUDA kernels (0-bit drift vs.\ exact rational arithmetic) and Viterbi Chain-DP, achieving \textbf{192/192 undefeated vs.\ \texttt{main}}, \textbf{128/128 undefeated vs.\ all four competing open PRs} on \texttt{a200}/\texttt{a400} (80 strict all-time \#1 improvements up to $-986{,}875$ and 16 proven optimalities at $\lambda=0$), and 19 strict improvements + 8 proven optimalities on \texttt{a050} (PR~\#110), while disclosing 4 \texttt{a050} $\lambda=0.01$ instances trailing PR~\#105.
-Third, on \texttt{04-steiner} (3D VLSI node-disjoint Steiner tree packing), exploiting strictly unit edge weights ($\min \sum_k (|V_k|-1)$) and bounded terminal count ($t \le 6 \implies 2^{t-1}-1 \le 31$ subset masks) yields a single-launch block-synchronized CUDA exact Dreyfus--Wagner engine with exact Red-Sea Manhattan plateau parting and batched sub-cluster ruin-and-recreate, completing all \textbf{190/190} instances with \textbf{22} strict all-time \#1 improvements over both competing open PRs (\#62 and \#88) (plus \textbf{153} exact ties; 175/190 matching or beating every PR), \textbf{10} proven global optimalities, and exact global lower bounds $\mathrm{LB}_{\mathrm{ind}}$ on every instance at \SI{19.7}{s} mean inclusive runtime vs.\ \SI{600}{s}--\SI{5{,}437}{s} (PR~\#111).
+Third, on \texttt{04-steiner} (3D VLSI node-disjoint Steiner tree packing), exploiting strictly unit edge weights ($\min \sum_k (|V_k|-1)$) and bounded terminal count ($t \le 6 \implies 2^{t-1}-1 \le 31$ subset masks) yields a single-launch block-synchronized CUDA exact Dreyfus--Wagner engine with exact Red-Sea Manhattan plateau parting and batched sub-cluster ruin-and-recreate, completing all \textbf{190/190} instances with \textbf{22} strict all-time \#1 improvements over both competing open PRs (\#62 and \#88) (plus \textbf{153} exact ties; 175/190 matching or beating every PR), \textbf{10} proven global optimalities, and exact global lower bounds $\mathrm{LB}_{\mathrm{ind}}$ on every instance at 19.7\,s mean inclusive runtime vs.\ 600--5,437\,s (PR~\#111).
 Finally, we document our decisive negative-control kill gate on real \texttt{Qwen3.5 BF16} post-training quantization rounding (\texttt{Q06-E004B}: 0/192 wins vs.\ \SI{0.05}{s} coordinate descent on dense full-rank PSD activation Hessians), and unify all four engines behind an MIT-licensed NVRTC-JIT Python package (\texttt{axyndra-opt v0.1.0}) and zero-dependency local MCP sidecar (\texttt{axyndra-opt-mcp}) with automatic structure detection, negative-control gating, and mandatory independent verification on every solve.
 \end{abstract}
 
@@ -42,7 +42,7 @@ Finally, we document our decisive negative-control kill gate on real \texttt{Qwe
 
 The central thesis of Project Q-Genesis~\cite{aleman2026rgising} is \emph{intelligence without brute force}: before invoking stochastic sampling, parallel tempering, or generic QUBO mappings on a discrete optimization problem, one should identify the exact mathematical structure governing its hard constraints and low-energy manifold, compile native GPU primitives directly in that reduced or dual representation, and pair GPU search with exact open-source LP/MILP certification~\cite{huangfu2018highs}.
 
-To test this thesis beyond synthetic spin lattices, we targeted three structurally distinct, actively contested tracks of the ZIB Quantum Optimization Benchmarking Library (QOBLIB)~\cite{koch2025qoblib} under strict zero-reference-leakage rules (never reading published reference solutions during search), independent zero-shared-code exact verification mirroring ZIB's official Rust checkers, and a single consumer NVIDIA RTX~4090 (\SI{24}{GiB}) with \SI{0}{\$} cloud spend. Crucially, to guard against confirmation bias, we also enforced preregistered kill gates on dense full-rank positive semi-definite (PSD) neural network quantization rounding~\cite{frantar2023gptq} and built that negative control directly into our automatic solver router.
+To test this thesis beyond synthetic spin lattices, we targeted three structurally distinct, actively contested tracks of the ZIB Quantum Optimization Benchmarking Library (QOBLIB)~\cite{koch2025qoblib} under strict zero-reference-leakage rules (never reading published reference solutions during search), independent zero-shared-code exact verification mirroring ZIB's official Rust checkers, and a single consumer NVIDIA RTX~4090 (\SI{24}{GiB}) with \$0 cloud spend. Crucially, to guard against confirmation bias, we also enforced preregistered kill gates on dense full-rank positive semi-definite (PSD) neural network quantization rounding~\cite{frantar2023gptq} and built that negative control directly into our automatic solver router.
 
 % ===========================================================================
 \section{Four Structural Regimes and GPU+Exact Engines}
@@ -69,6 +69,7 @@ Auditing all 190 QOBLIB \texttt{04-steiner} 3D switchbox instances~\cite{hoang20
 \centering
 \caption{Summary of verified QOBLIB Triple-Crown results on a single consumer RTX~4090 (100\% zero reference leakage, independent exact verification mirroring ZIB Rust checkers, full inclusive runtimes).}
 \label{tab:triple_crown}
+\resizebox{\textwidth}{!}{%
 \begin{tabular}{llrrrrl}
 \toprule
 \textbf{QOBLIB Track} & \textbf{PR / Scope} & \textbf{Instances} & \textbf{vs.\ \texttt{main}} & \textbf{Strict \#1 vs.\ All PRs} & \textbf{Proven Opt.} & \textbf{Key Margin / Boundary} \\
@@ -78,13 +79,14 @@ Auditing all 190 QOBLIB \texttt{04-steiner} 3D switchbox instances~\cite{hoang20
 \texttt{06-portfolio} (\texttt{a050}) & PR~\#110 (full suite) & 64 & \textbf{64 / 64} (19 new) & \textbf{4 \#1 + 56 tie} & \textbf{8} & 4 \texttt{l1e-02} trail PR~\#105 ($+991$--$+4{,}742$) \\
 \texttt{04-steiner} & PR~\#111 (full) & 190 & 147 new, 2 imp., 39 tie & \textbf{22 \#1 + 153 tie} & \textbf{10} & Mean 19.7\,s vs.\ 600--5,437\,s; 15 trail by $+1$--$+2$ \\
 \bottomrule
-\end{tabular}
+\end{tabular}}
 \end{table*}
 
 \begin{table}[t]
 \centering
 \caption{Selected \texttt{08-network} (PR~\#109), high-risk \texttt{06-portfolio} $\lambda=0.01$ (PR~\#110), and \texttt{04-steiner} (PR~\#111) all-time \#1 records.}
 \label{tab:highlights}
+\resizebox{\columnwidth}{!}{%
 \begin{tabular}{lrrr}
 \toprule
 \textbf{Instance} & \textbf{Axyndra} & \textbf{Best Prior/PR} & \textbf{Gain} \\
@@ -107,7 +109,7 @@ Auditing all 190 QOBLIB \texttt{04-steiner} 3D switchbox instances~\cite{hoang20
 \texttt{stp\_s080\_l4\_t3\_h1\_rs97531} & \textbf{1,350} & 1,352 (PR~\#88) & $-2$ \\
 \texttt{stp\_s100\_l5\_t3\_h1\_rs24098} & \textbf{1,597} & 1,599 (PR~\#88) & $-2$ \\
 \bottomrule
-\end{tabular}
+\end{tabular}}
 \end{table}
 
 Table~\ref{tab:triple_crown} and Table~\ref{tab:highlights} summarize the verified Triple-Crown results. On \texttt{08-network}, our two-wave iterative GPU-PT $\leftrightarrow$ Exact HiGHS LP pipeline beat both official BKVs and competing PR~\#106 across all 10 instances \texttt{network14--23}. On \texttt{06-portfolio}, our Portfolio~v2 deepening (\texttt{Q07-E009B}) improved 24/24 high-$\lambda$ \texttt{a200}/\texttt{a400} crown jewels by an additional $-155{,}313$ total points beyond our already-undefeated Portfolio~v1 sweep (\texttt{Q07-E008}), while securing 64/64 undefeated vs.\ \texttt{main} on \texttt{a050}. On \texttt{04-steiner}, our full 190-instance sweep (\texttt{Q07-E010B}) plus Pass-2 deepening (\texttt{Q07-E010C}) passed 190/190 ZIB CI validation checks, delivering 147 first verified solutions for open instances on \texttt{main}, 2 strict improvements over \texttt{main} BKVs (\texttt{374} vs.\ \texttt{375} and \texttt{475} vs.\ \texttt{476}), 22 strict all-time \#1 records over both competing open PRs (\#62 and \#88, up to $-3$ vs.\ PR~\#88 and $-18$ vs.\ PR~\#62), 153 exact ties with the best open PR, 10 proven global optimalities, and exact global lower bounds $\mathrm{LB}_{\mathrm{ind}}$ on all 190/190 instances in \SI{19.7}{s} mean inclusive wall-clock time.

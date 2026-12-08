@@ -96,7 +96,8 @@ Figure~\ref{fig:rewiring} and Table~\ref{tab:rewiring} present the degree- and w
   \label{tab:rewiring}
   \scriptsize
   \setlength{\tabcolsep}{3.2pt}
-  \begin{tabular}{@{}lccccccc@{}}
+  \resizebox{\columnwidth}{!}{%
+  \begin{tabular}{@{}lcccccc@{}}
     \toprule
     Panel (GPU) & $p{=}0$ (v1/v2) & $p{=}0.03$ & $p{=}0.30$ & $p{=}1.0$ & $p^*(v1)$ & $p^*(v2)$ \\
     \midrule
@@ -106,7 +107,7 @@ Figure~\ref{fig:rewiring} and Table~\ref{tab:rewiring} present the degree- and w
     3D $32^3$ dSB (3090) & $.491/\mathbf{.548}\%$ & $.317/\mathbf{.392}\%$ & $.046/\mathbf{.101}\%$ & $.056/\mathbf{.095}\%$ & $>1.0$ & $>1.0$ \\
     2D $256^2$ PT (3090) & $.491/\mathbf{1.304}\%$ & $.240/\mathbf{.957}\%$ & $.050/\mathbf{.068}\%$ & $.022/\mathbf{.040}\%$ & $>1.0$ & $>1.0$ \\
     \bottomrule
-  \end{tabular}
+  \end{tabular}}
 \end{table}
 
 Two physical mechanisms emerge clearly. First, at $p=0$ on 3D $64^3$, \texttt{v1}'s percolation fraction $\rho_{\max} = 0.507$ suppresses gain to $+0.0217\%$, whereas \texttt{v2} holds $\rho_{\max} \in [0.092, 0.212]$ and jumps $25.8\times$ to $+0.5589\%$ ($100\%$ positive RG call rate). Second, as rewiring destroys spatial modularity ($Q: 0.750 \to 0.0018$ in 3D, $0.874 \to 0.0021$ in 2D), \texttt{v1} crosses zero near $p^*(v1) = 0.283$--$0.299$ and turns negative at $p=1.0$, whereas \texttt{v2} decays smoothly with $Q$ while remaining strictly positive across all 6 panels.
@@ -130,7 +131,8 @@ In Wave~1 (\texttt{Q06-E002}, 12 stress benchmarks on RTX~4090, unseen seeds 321
   \label{tab:e006}
   \scriptsize
   \setlength{\tabcolsep}{4.5pt}
-  \begin{tabular}{@{}lccccccccc@{}}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{@{}lcccccccc@{}}
     \toprule
     Panel (GPU, Seeds, Budget) & \texttt{4L-RG-v2} & \texttt{CorrCore} & \texttt{CorrBridge} & \texttt{CorrTunnel} & Best vs.\ \texttt{v2} & W/L vs.\ \texttt{v2} & $p$ (vs.\ \texttt{v2}) & RG $t$ (v2 / best) \\
     \midrule
@@ -142,7 +144,7 @@ In Wave~1 (\texttt{Q06-E002}, 12 stress benchmarks on RTX~4090, unseen seeds 321
     \texttt{island96\_rim1} (3090, 5s, 3.0s)    & $+83.87$ & $\mathbf{+92.60}$ & $+92.45$ & $+92.55$ & $\mathbf{+8.72}$ & \textbf{5/0} & 0.0625 & $0.15 / 0.15\text{s}$ \\
     \texttt{island96\_rim3} (3090, 5s, 3.0s)    & $+75.81$ & $+88.61$ & $+88.81$ & $\mathbf{+89.67}$ & $\mathbf{+13.87}$ & \textbf{5/0} & 0.0625 & $0.15 / 0.16\text{s}$ \\
     \bottomrule
-  \end{tabular}
+  \end{tabular}}
   \\ \vspace{2pt}
   \raggedright \scriptsize $^*$On Spark RTX~3090 \texttt{3d32\_p030\_pt} and \texttt{6reg\_16k\_pt}, \texttt{4L-RG-v2} was statistically indistinguishable from Pure ($p=0.492$), whereas \texttt{CorrCore} (9/1, $p=0.0371$) and \texttt{CorrTunnel} (8/2, $p=0.0371$) achieved statistically significant wins over Pure \texttt{AdaptPT}.
 \end{table*}
@@ -212,6 +214,7 @@ Blockwise post-training weight rounding minimizes $\|W X - W_q X\|_F^2 = \sum_r 
   \label{tab:qneural}
   \scriptsize
   \setlength{\tabcolsep}{2.8pt}
+  \resizebox{\columnwidth}{!}{%
   \begin{tabular}{@{}lccccc@{}}
     \toprule
     Case & \texttt{RTN} & \texttt{RTN+CD} & \texttt{GPTQ} & \texttt{AdaRound} & \texttt{AEG-QUBO} (beat CD) \\
@@ -221,7 +224,7 @@ Blockwise post-training weight rounding minimizes $\|W X - W_q X\|_F^2 = \sum_r 
     \texttt{gate} 4b & .0137/.0136 & .0085/.0154 (.05s) & .0096/.0168 (.03s) & .0086/.0164 (.57s) & .0085/.0153 (10.4s, \textbf{0/48}) \\
     \texttt{gate} 3b & .0630/.0620 & .0396/.0715 (.05s) & .0448/.0815 (.03s) & .0402/.0774 (.64s) & .0396/.0715 (11.4s, \textbf{0/48}) \\
     \bottomrule
-  \end{tabular}
+  \end{tabular}}
 \end{table}
 
 \paragraph{Wave~3 exploratory barrier bypass (\texttt{Q06-E005} / \texttt{E005B}).}
