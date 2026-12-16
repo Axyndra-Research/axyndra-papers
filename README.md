@@ -22,7 +22,7 @@ The algorithm groups spins into domains and searches over collective moves. Star
 
 *Toward Structure-Aware Classical Computation: Computational Phase Diagrams, Correlation-Core Emergent Geometry, and Honest Failure Boundaries of GPU Multi-Scale Renormalization*
 
-Compare the [rewiring experiments](paper2/figures/fig1_rewiring_phase_diagram.pdf) with the [failure cases](paper2/figures/fig4_honest_failure_boundaries.pdf). In the weight-rounding experiment, the authors reported no improvement over coordinate descent on any of 192 tested rows. A useful replication keeps the baseline, time budget and problem family explicit.
+Compare the [rewiring experiments](paper2/figures/fig1_rewiring_phase_diagram.pdf) with the [failure cases](paper2/figures/fig4_honest_failure_boundaries.pdf). In the weight-rounding experiment, the authors reported no improvement over coordinate descent in 192 row-level trials across four conditions. A useful replication keeps the baseline, time budget and problem family explicit.
 
 [Download the Paper 2 release PDF](https://github.com/Axyndra-Research/axyndra-papers/releases/download/v2026.12/Axyndra_Paper2_Phase_Diagrams_CorrTunnel.pdf)
 
