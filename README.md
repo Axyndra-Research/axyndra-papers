@@ -9,6 +9,7 @@ When does the structure of a problem help a classical solver? These three prepri
 | **1. GPU Ising optimization** — how the algorithm works | [Zenodo preprint](https://doi.org/10.5281/zenodo.24962918) | [LaTeX](paper1/main.tex) · [Figures](paper1/figures/) · [Code archive](https://doi.org/10.5281/zenodo.24957788) |
 | **2. Structural limits** — where gains disappear | [PDF](paper2/main.pdf) · [Zenodo](https://doi.org/10.5281/zenodo.24985384) | [LaTeX](paper2/main.tex) · [Figures](paper2/figures/) · [Code v0.2.0](https://github.com/Axyndra-Research/axyndra-rg-ising/releases/tag/v0.2.0) |
 | **3. QOBLIB** — how to check specific benchmark submissions | [PDF](paper3/main.pdf) · [Zenodo](https://doi.org/10.5281/zenodo.24985386) | [LaTeX](paper3/main.tex) · [Code v0.1.0](https://github.com/Axyndra-Research/axyndra-opt/releases/tag/v0.1.0) |
+| **8. Overthinking Cliff (Path B)** — Concise-R1, Catalyzed Finetuning & Thinking RLVR | [PDF](paper8/main.pdf) · [Zenodo](https://doi.org/10.5281/zenodo.25585237) | [LaTeX](paper8/main.tex) · [Code v1.0.0](https://github.com/Axyndra-Research/axyndra-path-b/releases/tag/v1.0.0) |
 
 ## Reproduce a result
 
